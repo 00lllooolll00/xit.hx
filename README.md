@@ -59,9 +59,13 @@ handled literally, so no manual quoting is needed.
 | Open file | `o` |
 | Open branch manager | `B` or `:Git branches` |
 | Open full branch graph | `:Git graph` |
-| Refresh status | `r` |
+| Refresh status | `r` (the only refresh that notifies) |
 | Close xit buffer | `q` |
 | Show all keys | `?` |
+
+The status buffer refreshes automatically and silently when a file in the repo
+is saved or when Helix regains focus. Press `r` for a manual refresh with a
+notification.
 
 For selection staging, use normal Helix selection (`v`, `V`, `C-j`, multiple
 cursors) over file lines, then press `s`, `u`, or `D` to stage, unstage, or
