@@ -83,9 +83,21 @@ an unmerged file to toggle its inline conflict diff; press `ret` or `:git-diff`
 to open the block resolver. Pressing `s` on an unmerged file also opens the
 resolver instead of staging raw conflict markers.
 
-In `*git-diff*`, `-` lines are the current branch (`HEAD`) and `+` lines are the
-incoming branch. Put the cursor on a `-` or `+` line and press `s` to accept it,
-or press `V`, move over the block, and press `s` to accept both. The chosen
+In `*git-diff*`, each conflict uses familiar markers with real names:
+
+```text
+<<<< HEAD
+block one current
+  =======
+block one incoming
+>>>> test/merge-conflict-incoming
+```
+
+The separator line is `=======`; it is indented here only to keep patch checks happy.
+
+Put the cursor between `<<<< HEAD` and `=======` and press `s` to accept the
+current branch, or between `=======` and `>>>> incoming` to accept the incoming
+branch. Press `V`, move over the block, and press `s` to accept both. The chosen
 result appears immediately and the view jumps to the next unresolved block.
 `n`/`p` move through all blocks, including resolved ones. On a resolved block,
 press `u` to reopen it and choose again. Press `S` to write and stage the file.

@@ -1085,7 +1085,8 @@
 (define (split-diff-columns text)
   (let loop ([lines (split-many text "\n")]
              [left '()]
-             [right '()])
+             [right '()]
+             [side 'none])
     (cond
       [(null? lines)
         (let* ([old-lines (reverse left)]
@@ -1106,15 +1107,26 @@
                 (starts-with? line "--- ")
                 (starts-with? line "+++ ")
                 (starts-with? line "\\ No newline"))
-              (loop (cdr lines) left right)]
+              (loop (cdr lines) left right side)]
+            [(starts-with? line "<<<< ")
+              (loop (cdr lines) (cons line left) right 'ours)]
+            [(starts-with? line "=======")
+              (loop (cdr lines) (cons line left) (cons line right) 'theirs)]
+            [(starts-with? line ">>>> ")
+              (loop (cdr lines) left (cons line right) 'none)]
             [(starts-with? line "@@")
-              (loop (cdr lines) (cons line left) (cons line right))]
+              (loop (cdr lines) (cons line left) (cons line right) 'none)]
+            ;; Keep the +/- markers so the diff grammar still colors both sides.
             [(starts-with? line "+")
-              (loop (cdr lines) left (cons (substring line 1) right))]
+              (loop (cdr lines) left (cons line right) 'theirs)]
             [(starts-with? line "-")
-              (loop (cdr lines) (cons (substring line 1) left) right)]
+              (loop (cdr lines) (cons line left) right 'ours)]
+            [(eq? side 'ours)
+              (loop (cdr lines) (cons line left) right side)]
+            [(eq? side 'theirs)
+              (loop (cdr lines) left (cons line right) side)]
             [else
-              (loop (cdr lines) (cons line left) (cons line right))]))])))
+              (loop (cdr lines) (cons line left) (cons line right) side)]))])))
 
 (define (conflict-choice-word choice [head-label "HEAD"] [incoming-label "incoming"])
   (cond
@@ -1170,10 +1182,13 @@
                      (if (= i index) (list "# [u] reopen this block") '()))
                    (append
                      (list label)
-                     (map (lambda (line) (string-append "-" line))
-                       (split-many (hash-ref block 'ours) "\n"))
-                     (map (lambda (line) (string-append "+" line))
-                       (split-many (hash-ref block 'theirs) "\n"))))])
+                     (cons "<<<< HEAD"
+                       (append
+                         (split-many (hash-ref block 'ours) "\n")
+                         (cons "======="
+                           (append
+                             (split-many (hash-ref block 'theirs) "\n")
+                             (list (string-append ">>>> " incoming-label))))))))])
           (loop (cdr blocks) (+ i 1) (append (reverse chunk) body)))))))
 
 (define (git-branch-diff dir current selected)

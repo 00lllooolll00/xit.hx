@@ -961,18 +961,37 @@
           (xit-unique-lines (reverse lines))))
       '())))
 
-;; A single line chooses by its marker: "-" ours, "+" theirs, label both.
+;; Lines between <<<< and ==== belong to HEAD; lines between ==== and >>>> to
+;; the incoming branch. The block label still chooses both.
+(define (xit-conflict-side-at-line n)
+  (let loop ([lines (split-many *xit-diff-text* "\n")]
+             [i 0]
+             [side #false])
+    (cond
+      [(> i n) side]
+      [else
+        (let ([line (car lines)])
+          (cond
+            [(starts-with? line "@@ conflict ")
+              (loop (cdr lines) (+ i 1) #false)]
+            [(starts-with? line "<<<< ")
+              (loop (cdr lines) (+ i 1) 'ours)]
+            [(starts-with? line "=======")
+              (loop (cdr lines) (+ i 1) 'theirs)]
+            [(starts-with? line ">>>> ")
+              (loop (cdr lines) (+ i 1) #false)]
+            [else
+              (loop (cdr lines) (+ i 1) side)]))])))
+
 (define (xit-conflict-cursor-selection)
   (if (not (xit-conflict-active?))
     #false
     (let* ([n (get-current-line-number)]
            [line (xit-line-at (split-many *xit-diff-text* "\n") n)]
            [choice
-             (cond
-               [(starts-with? line "-") 'ours]
-               [(starts-with? line "+") 'theirs]
-               [(starts-with? line "@@ conflict ") 'both]
-               [else #false])]
+             (if (starts-with? line "@@ conflict ")
+               'both
+               (xit-conflict-side-at-line n))]
            [block (xit-conflict-block-at-line n)])
       (and choice
         (>= block 0)
