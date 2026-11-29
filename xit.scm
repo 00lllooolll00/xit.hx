@@ -66,7 +66,6 @@
   XIT-BUFFER-NAME
   XIT-COMMIT-BUFFER-NAME
   XIT-DIFF-BUFFER-NAME
-  XIT-DIFF-OLD-BUFFER-NAME
   XIT-DIFF-NEW-BUFFER-NAME
   XIT-BRANCH-BUFFER-NAME
   XIT-GRAPH-BUFFER-NAME
@@ -84,7 +83,6 @@
 (define XIT-BUFFER-NAME "*git*")
 (define XIT-COMMIT-BUFFER-NAME "*git-commit*")
 (define XIT-DIFF-BUFFER-NAME "*git-diff*")
-(define XIT-DIFF-OLD-BUFFER-NAME "*git-diff-old*")
 (define XIT-DIFF-NEW-BUFFER-NAME "*git-diff-new*")
 (define XIT-BRANCH-BUFFER-NAME "*git-branches*")
 (define XIT-GRAPH-BUFFER-NAME "*git-graph*")
@@ -98,7 +96,6 @@
 (define GIT-BUFFER-NAME XIT-BUFFER-NAME)
 (define GIT-COMMIT-BUFFER-NAME XIT-COMMIT-BUFFER-NAME)
 (define GIT-DIFF-BUFFER-NAME XIT-DIFF-BUFFER-NAME)
-(define GIT-DIFF-OLD-BUFFER-NAME XIT-DIFF-OLD-BUFFER-NAME)
 (define GIT-DIFF-NEW-BUFFER-NAME XIT-DIFF-NEW-BUFFER-NAME)
 (define GIT-BRANCH-BUFFER-NAME XIT-BRANCH-BUFFER-NAME)
 (define GIT-GRAPH-BUFFER-NAME XIT-GRAPH-BUFFER-NAME)
@@ -129,7 +126,6 @@
 (define *xit-remote-busy?* #false)
 (define *xit-expanded-paths* '())
 (define *xit-diff-text* "")
-(define *xit-diff-old-doc-id* #false)
 (define *xit-diff-new-doc-id* #false)
 (define *xit-diff-split?* #false)
 (define *xit-conflict-path* #false)
@@ -739,63 +735,50 @@
         [(eq? type 'commit) (git-diff)]
         [else (xit-info "No file under cursor to fold")]))))
 
-;; The split view uses two real Helix scratch buffers. They are created only
-;; after pressing v in *git-diff*, so the default remains a single buffer.
-(define (xit-split-docs-alive?)
-  (and *xit-diff-old-doc-id* *xit-diff-new-doc-id*
-    (editor-doc-exists? *xit-diff-old-doc-id*)
-    (editor-doc-exists? *xit-diff-new-doc-id*)))
+;; The split view keeps the main *git-diff* buffer as the left side and opens
+;; one extra scratch buffer on the right, so Helix shows exactly two panes.
+(define (xit-split-doc-alive?)
+  (and *xit-diff-new-doc-id* (editor-doc-exists? *xit-diff-new-doc-id*)))
 
 (define (xit-refresh-split! text)
-  (when (and *xit-diff-split?* (not (xit-split-docs-alive?)))
+  (when (and *xit-diff-split?* (not (xit-split-doc-alive?)))
     (set! *xit-diff-split?* #false))
   (when *xit-diff-split?*
     (let ([columns (split-diff-columns text)])
-      (xit-replace-doc-text! *xit-diff-old-doc-id* (car columns) "diff")
+      (xit-replace-doc-text! *xit-diff-doc-id* (car columns) "diff")
       (xit-replace-doc-text! *xit-diff-new-doc-id* (cdr columns) "diff")))
   void)
 
 (define (xit-close-split! [focus-main? #true])
   (when *xit-diff-split?*
-    (with-handler (lambda (_) void)
-      (xit-focus-doc! *xit-diff-new-doc-id*)
-      (helix.buffer-close!))
-    (with-handler (lambda (_) void)
-      (xit-focus-doc! *xit-diff-old-doc-id*)
-      (helix.buffer-close!))
-    (set! *xit-diff-old-doc-id* #false)
+    (when (xit-split-doc-alive?)
+      (with-handler (lambda (_) void)
+        (xit-focus-doc! *xit-diff-new-doc-id*)
+        (helix.buffer-close!)))
     (set! *xit-diff-new-doc-id* #false)
     (set! *xit-diff-split?* #false)
+    (when (diff-buffer-alive?)
+      (xit-replace-doc-text! *xit-diff-doc-id* *xit-diff-text* "git-diff"))
     (when (and focus-main? (diff-buffer-alive?))
       (xit-focus-doc! *xit-diff-doc-id*)))
   void)
 
 (define (xit-open-split!)
-  (let ([columns (split-diff-columns *xit-diff-text*)])
-    (xit-focus-doc! *xit-diff-doc-id*)
-    (helix.vsplit-new)
-    (enqueue-thread-local-callback
-      (lambda ()
-        (let ([old-doc (editor->doc-id (editor-focus))])
-          (set! *xit-diff-old-doc-id* old-doc)
-          (set-scratch-buffer-name! XIT-DIFF-OLD-BUFFER-NAME)
-          (xit-install-buffer-keymap! XIT-DIFF-OLD-BUFFER-NAME XIT-DIFF-KEYMAPS)
-          (helix.keymaps.#%add-reverse-mapping
-            (doc-id->usize old-doc)
-            XIT-DIFF-OLD-BUFFER-NAME)
-          (xit-replace-doc-text! old-doc (car columns) "diff")
-          (helix.vsplit-new)
-          (enqueue-thread-local-callback
-            (lambda ()
-              (let ([new-doc (editor->doc-id (editor-focus))])
-                (set! *xit-diff-new-doc-id* new-doc)
-                (set-scratch-buffer-name! XIT-DIFF-NEW-BUFFER-NAME)
-                (xit-install-buffer-keymap! XIT-DIFF-NEW-BUFFER-NAME XIT-DIFF-KEYMAPS)
-                (helix.keymaps.#%add-reverse-mapping
-                  (doc-id->usize new-doc)
-                  XIT-DIFF-NEW-BUFFER-NAME)
-                (xit-replace-doc-text! new-doc (cdr columns) "diff")
-                (set! *xit-diff-split?* #true))))))))
+  (when (diff-buffer-alive?)
+    (let ([columns (split-diff-columns *xit-diff-text*)])
+      (xit-replace-doc-text! *xit-diff-doc-id* (car columns) "diff")
+      (helix.vsplit-new)
+      (enqueue-thread-local-callback
+        (lambda ()
+          (let ([new-doc (editor->doc-id (editor-focus))])
+            (set! *xit-diff-new-doc-id* new-doc)
+            (set-scratch-buffer-name! XIT-DIFF-NEW-BUFFER-NAME)
+            (xit-install-buffer-keymap! XIT-DIFF-NEW-BUFFER-NAME XIT-DIFF-KEYMAPS)
+            (helix.keymaps.#%add-reverse-mapping
+              (doc-id->usize new-doc)
+              XIT-DIFF-NEW-BUFFER-NAME)
+            (xit-replace-doc-text! new-doc (cdr columns) "diff")
+            (set! *xit-diff-split?* #true))))))
   void)
 
 ;;@doc
@@ -1451,16 +1434,18 @@
     (xit-error "No active git buffer")))
 
 ;;@doc
-;; Close the active git buffer and reload files changed by git operations.
+;; Close the active git buffer (both diff panes when split) and reload files
+;; changed by git operations.
 (define (git-close)
-  (let ([current (xit-current-doc-id)])
-    (when (and *xit-diff-split?*
-           (or (equal? current *xit-diff-doc-id*)
-             (equal? current *xit-diff-old-doc-id*)
-             (equal? current *xit-diff-new-doc-id*)))
-      (xit-close-split! #false))
-    (when (and current (editor-doc-exists? current))
-      (helix.buffer-close!)))
+  (let* ([current (xit-current-doc-id)]
+         [in-diff-split? (and *xit-diff-split?*
+                          (or (equal? current *xit-diff-doc-id*)
+                            (equal? current *xit-diff-new-doc-id*)))])
+    (when in-diff-split?
+      (xit-close-split! #true))
+    (let ([current (xit-current-doc-id)])
+      (when (and current (editor-doc-exists? current))
+        (helix.buffer-close!))))
   (xit-reload-all!))
 
 ;;@doc
