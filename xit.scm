@@ -125,6 +125,7 @@
 (define *xit-commit-path* #false)
 (define *xit-commit-finishing?* #false)
 (define *xit-save-hook-registered?* #false)
+(define *xit-auto-refresh-hook-registered?* #false)
 (define *xit-remote-busy?* #false)
 (define *xit-expanded-paths* '())
 (define *xit-diff-text* "")
@@ -299,6 +300,23 @@
     (when (and original (editor-doc-exists? original))
       (xit-focus-doc! original)))
   void)
+
+;; Silent refresh used by hooks and background events. Only the explicit `r`
+;; command shows the "Status refreshed" notification.
+(define (xit-auto-refresh!)
+  (when *xit-dir*
+    (xit-refresh-open-buffers!))
+  void)
+
+(define (xit-doc-path-in-repo? doc-id)
+  (let ([raw (with-handler (lambda (_) #false)
+              (editor-document->path doc-id))])
+    (if raw
+      (let ([path (with-handler (lambda (_) raw) (canonicalize-path raw))])
+        (and *xit-dir*
+          (or (string=? path *xit-dir*)
+            (starts-with? path (path-join *xit-dir* "")))))
+      #false)))
 
 ;; Open or focus the git status buffer
 (define (open-git-for-dir dir)
@@ -1612,11 +1630,21 @@
     (hash "normal" keys "select" keys)))
 
 ;; Git-like commit: :w on the commit editor saves the message file and commits.
+;; Other saved files in the repo only trigger a silent status refresh.
 (define (xit-on-document-saved! doc-id)
-  (when (and *xit-commit-doc-id* (equal? doc-id *xit-commit-doc-id*))
-    (git-commit-finish))
+  (let ([commit-doc? (and *xit-commit-doc-id*
+                      (equal? doc-id *xit-commit-doc-id*))])
+    (when commit-doc?
+      (git-commit-finish))
+    (when (and (not commit-doc?) (xit-doc-path-in-repo? doc-id))
+      (xit-auto-refresh!)))
   void)
 
 (unless *xit-save-hook-registered?*
   (set! *xit-save-hook-registered?* #true)
   (register-hook 'document-saved xit-on-document-saved!))
+
+(unless *xit-auto-refresh-hook-registered?*
+  (set! *xit-auto-refresh-hook-registered?* #true)
+  (register-hook 'terminal-focus-gained
+    (lambda () (xit-auto-refresh!))))
