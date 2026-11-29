@@ -936,8 +936,6 @@
              "\n"
              "# Please enter the commit message for your changes. Lines starting\n"
              "# with '#' will be ignored, and an empty message aborts the commit.\n"
-             "# [:w] finishes the commit   [q] aborts\n"
-             "# The staged diff below the separator is display-only.\n"
              "#\n"
              "# Changes to be committed:\n"
              (if (null? staged)
