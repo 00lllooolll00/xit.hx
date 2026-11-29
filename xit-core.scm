@@ -1184,12 +1184,10 @@
                      (list label)
                      (cons "<<<< HEAD"
                        (append
-                         (map (lambda (line) (string-append "-" line))
-                           (split-many (hash-ref block 'ours) "\n"))
+                         (split-many (hash-ref block 'ours) "\n")
                          (cons "======="
                            (append
-                             (map (lambda (line) (string-append "+" line))
-                               (split-many (hash-ref block 'theirs) "\n"))
+                             (split-many (hash-ref block 'theirs) "\n")
                              (list (string-append ">>>> " incoming-label))))))))])
           (loop (cdr blocks) (+ i 1) (append (reverse chunk) body)))))))
 
