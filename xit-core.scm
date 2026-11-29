@@ -1109,10 +1109,11 @@
               (loop (cdr lines) left right)]
             [(starts-with? line "@@")
               (loop (cdr lines) (cons line left) (cons line right))]
+            ;; Keep the +/- markers so the diff grammar still colors both sides.
             [(starts-with? line "+")
-              (loop (cdr lines) left (cons (substring line 1) right))]
+              (loop (cdr lines) left (cons line right))]
             [(starts-with? line "-")
-              (loop (cdr lines) (cons (substring line 1) left) right)]
+              (loop (cdr lines) (cons line left) right)]
             [else
               (loop (cdr lines) (cons line left) (cons line right))]))])))
 
