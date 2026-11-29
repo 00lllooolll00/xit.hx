@@ -28,6 +28,15 @@
   git-diff
   git-resolve-ours
   git-resolve-theirs
+  git-merge-continue
+  git-merge-abort
+  git-conflict-next
+  git-conflict-prev
+  git-conflict-ours
+  git-conflict-theirs
+  git-conflict-both
+  git-conflict-save
+  git-diff-toggle-split
   git-commit
   git-commit-amend
   git-commit-finish
@@ -57,6 +66,8 @@
   XIT-BUFFER-NAME
   XIT-COMMIT-BUFFER-NAME
   XIT-DIFF-BUFFER-NAME
+  XIT-DIFF-OLD-BUFFER-NAME
+  XIT-DIFF-NEW-BUFFER-NAME
   XIT-BRANCH-BUFFER-NAME
   XIT-GRAPH-BUFFER-NAME
   GIT-BUFFER-NAME
@@ -73,6 +84,8 @@
 (define XIT-BUFFER-NAME "*git*")
 (define XIT-COMMIT-BUFFER-NAME "*git-commit*")
 (define XIT-DIFF-BUFFER-NAME "*git-diff*")
+(define XIT-DIFF-OLD-BUFFER-NAME "*git-diff-old*")
+(define XIT-DIFF-NEW-BUFFER-NAME "*git-diff-new*")
 (define XIT-BRANCH-BUFFER-NAME "*git-branches*")
 (define XIT-GRAPH-BUFFER-NAME "*git-graph*")
 
@@ -85,6 +98,8 @@
 (define GIT-BUFFER-NAME XIT-BUFFER-NAME)
 (define GIT-COMMIT-BUFFER-NAME XIT-COMMIT-BUFFER-NAME)
 (define GIT-DIFF-BUFFER-NAME XIT-DIFF-BUFFER-NAME)
+(define GIT-DIFF-OLD-BUFFER-NAME XIT-DIFF-OLD-BUFFER-NAME)
+(define GIT-DIFF-NEW-BUFFER-NAME XIT-DIFF-NEW-BUFFER-NAME)
 (define GIT-BRANCH-BUFFER-NAME XIT-BRANCH-BUFFER-NAME)
 (define GIT-GRAPH-BUFFER-NAME XIT-GRAPH-BUFFER-NAME)
 
@@ -112,6 +127,15 @@
 (define *xit-save-hook-registered?* #false)
 (define *xit-remote-busy?* #false)
 (define *xit-expanded-paths* '())
+(define *xit-diff-text* "")
+(define *xit-diff-old-doc-id* #false)
+(define *xit-diff-new-doc-id* #false)
+(define *xit-diff-split?* #false)
+(define *xit-conflict-path* #false)
+(define *xit-conflict-text* "")
+(define *xit-conflict-blocks* '())
+(define *xit-conflict-choices* '())
+(define *xit-conflict-index* 0)
 
 ;; Notifications via notify.hx
 (define (xit-info msg)
@@ -136,6 +160,32 @@
       (helix.set-language chosen))
     ;; Return void so Helix does not print the result in the status line.
     void))
+
+(define (xit-read-file-text path)
+  (call-with-input-file path
+    (lambda (port)
+      (let loop ([lines '()])
+        (let ([line (read-line port)])
+          (if (eof-object? line)
+            (string-join (reverse lines) "\n")
+            (loop (cons line lines))))))))
+
+(define (xit-write-file-text! path text)
+  (when (path-exists? path)
+    (delete-file! path))
+  (call-with-output-file path
+    (lambda (out) (display text out)))
+  void)
+
+(define (xit-replace-doc-text! doc-id text language)
+  (when (and doc-id (editor-doc-exists? doc-id))
+    (editor-switch-action! doc-id (Action/Replace))
+    (select_all)
+    (replace-selection-with text)
+    (collapse_selection)
+    (helix.goto-line 1)
+    (xit-set-buffer-language! language "diff"))
+  void)
 
 ;; Reload every open file from disk after operations that change files outside
 ;; Helix (commit, abort/close, pull). Scratch buffers are ignored by Helix.
@@ -167,6 +217,10 @@
   (when (and doc-id (editor-doc-exists? doc-id))
     (editor-switch-action! doc-id (Action/Replace)))
   void)
+
+(define (xit-current-doc-id)
+  (with-handler (lambda (_) #false)
+    (editor->doc-id (editor-focus))))
 
 (define (xit-line-at lines n)
   (if (and (>= n 0) (< n (length lines)))
@@ -654,6 +708,9 @@
            [line (get-current-line-number)]
            [type (hash-ref target 'type)])
       (cond
+        [(and (eq? type 'entry)
+            (eq? (hash-ref target 'section) 'unmerged))
+          (git-conflict-open! (hash-ref target 'path))]
         [(eq? type 'entry)
           (let ([path (hash-ref target 'path)])
             (set! *xit-expanded-paths*
@@ -664,29 +721,102 @@
         [(eq? type 'commit) (git-diff)]
         [else (xit-info "No file under cursor to fold")]))))
 
+;; The split view uses two real Helix scratch buffers. They are created only
+;; after pressing v in *git-diff*, so the default remains a single buffer.
+(define (xit-split-docs-alive?)
+  (and *xit-diff-old-doc-id* *xit-diff-new-doc-id*
+    (editor-doc-exists? *xit-diff-old-doc-id*)
+    (editor-doc-exists? *xit-diff-new-doc-id*)))
+
+(define (xit-refresh-split! text)
+  (when (and *xit-diff-split?* (not (xit-split-docs-alive?)))
+    (set! *xit-diff-split?* #false))
+  (when *xit-diff-split?*
+    (let ([columns (split-diff-columns text)])
+      (xit-replace-doc-text! *xit-diff-old-doc-id* (car columns) "diff")
+      (xit-replace-doc-text! *xit-diff-new-doc-id* (cdr columns) "diff")))
+  void)
+
+(define (xit-close-split! [focus-main? #true])
+  (when *xit-diff-split?*
+    (with-handler (lambda (_) void)
+      (xit-focus-doc! *xit-diff-new-doc-id*)
+      (helix.buffer-close!))
+    (with-handler (lambda (_) void)
+      (xit-focus-doc! *xit-diff-old-doc-id*)
+      (helix.buffer-close!))
+    (set! *xit-diff-old-doc-id* #false)
+    (set! *xit-diff-new-doc-id* #false)
+    (set! *xit-diff-split?* #false)
+    (when (and focus-main? (diff-buffer-alive?))
+      (xit-focus-doc! *xit-diff-doc-id*)))
+  void)
+
+(define (xit-open-split!)
+  (let ([columns (split-diff-columns *xit-diff-text*)])
+    (xit-focus-doc! *xit-diff-doc-id*)
+    (helix.vsplit-new)
+    (enqueue-thread-local-callback
+      (lambda ()
+        (let ([old-doc (editor->doc-id (editor-focus))])
+          (set! *xit-diff-old-doc-id* old-doc)
+          (set-scratch-buffer-name! XIT-DIFF-OLD-BUFFER-NAME)
+          (xit-install-buffer-keymap! XIT-DIFF-OLD-BUFFER-NAME XIT-DIFF-KEYMAPS)
+          (helix.keymaps.#%add-reverse-mapping
+            (doc-id->usize old-doc)
+            XIT-DIFF-OLD-BUFFER-NAME)
+          (xit-replace-doc-text! old-doc (car columns) "diff")
+          (helix.vsplit-new)
+          (enqueue-thread-local-callback
+            (lambda ()
+              (let ([new-doc (editor->doc-id (editor-focus))])
+                (set! *xit-diff-new-doc-id* new-doc)
+                (set-scratch-buffer-name! XIT-DIFF-NEW-BUFFER-NAME)
+                (xit-install-buffer-keymap! XIT-DIFF-NEW-BUFFER-NAME XIT-DIFF-KEYMAPS)
+                (helix.keymaps.#%add-reverse-mapping
+                  (doc-id->usize new-doc)
+                  XIT-DIFF-NEW-BUFFER-NAME)
+                (xit-replace-doc-text! new-doc (cdr columns) "diff")
+                (set! *xit-diff-split?* #true))))))))
+  void)
+
+;;@doc
+;; Toggle the diff between one buffer and a real Helix vertical split (old left, new right)
+(define (git-diff-toggle-split)
+  (if *xit-diff-split?*
+    (begin
+      (xit-close-split!)
+      (xit-info "Single diff view"))
+    (if (diff-buffer-alive?)
+      (begin
+        (xit-open-split!)
+        (xit-info "Split diff view: old left, new right"))
+      (xit-error "No active diff buffer")))
+  void)
+
 ;; Show diff text in the *git-diff* buffer, creating it on first use.
 (define (xit-show-diff! diff-text)
+  (set! *xit-diff-text* diff-text)
+  (when (and *xit-diff-split?* (not (diff-buffer-alive?)))
+    (xit-close-split! #false))
   (if (diff-buffer-alive?)
-    (begin
-      (editor-switch-action! *xit-diff-doc-id* (Action/Replace))
-      (select_all)
-      (replace-selection-with diff-text)
-      (collapse_selection)
-      (helix.goto-line 1)
-      (xit-set-buffer-language! "git-diff" "diff"))
+    (xit-replace-doc-text! *xit-diff-doc-id* diff-text "git-diff")
     (begin
       (helix.new)
       (enqueue-thread-local-callback
         (lambda ()
-          (let* ([view-id (editor-focus)]
-                 [doc-id (editor->doc-id view-id)])
+          (let ([doc-id (editor->doc-id (editor-focus))])
             (set! *xit-diff-doc-id* doc-id)
             (set-scratch-buffer-name! XIT-DIFF-BUFFER-NAME)
             (xit-install-buffer-keymap! XIT-DIFF-BUFFER-NAME XIT-DIFF-KEYMAPS)
-            (helix.keymaps.#%add-reverse-mapping (doc-id->usize doc-id) XIT-DIFF-BUFFER-NAME)
+            (helix.keymaps.#%add-reverse-mapping
+              (doc-id->usize doc-id)
+              XIT-DIFF-BUFFER-NAME)
             (insert_string diff-text)
             (helix.goto-line 1)
-            (xit-set-buffer-language! "git-diff" "diff")))))))
+            (xit-set-buffer-language! "git-diff" "diff"))))))
+  (xit-refresh-split! diff-text)
+  void)
 
 ;;@doc
 ;; Show the combined diff for every selected file in the git buffer
@@ -718,9 +848,176 @@
                       (current-buffer-target)
                       (hash 'type 'none))]
              [diff-text (git-diff-target *xit-dir* target)])
-        (if (string=? (trim diff-text) "")
-          (xit-info "No diff to display")
-          (xit-show-diff! diff-text))))))
+        (if (and (eq? (hash-ref target 'type) 'entry)
+             (eq? (hash-ref target 'section) 'unmerged))
+          (git-conflict-open! (hash-ref target 'path))
+          (if (string=? (trim diff-text) "")
+            (xit-info "No diff to display")
+            (xit-show-diff! diff-text)))))))
+
+(define (xit-conflict-active?)
+  (and *xit-conflict-path* (pair? *xit-conflict-blocks*)))
+
+(define (xit-list-replace items index value)
+  (let loop ([items items] [i 0] [acc '()])
+    (cond
+      [(null? items) (reverse acc)]
+      [(= i index) (loop (cdr items) (+ i 1) (cons value acc))]
+      [else (loop (cdr items) (+ i 1) (cons (car items) acc))])))
+
+(define (xit-render-conflict!)
+  (when (xit-conflict-active?)
+    (set! *xit-diff-text*
+      (format-conflict-diff *xit-conflict-path* *xit-conflict-blocks*
+        *xit-conflict-choices*
+        *xit-conflict-index*))
+    (xit-show-diff! *xit-diff-text*))
+  void)
+
+(define (git-conflict-open! path)
+  (let* ([text (xit-read-file-text (path-join *xit-dir* path))]
+         [blocks (parse-conflict-blocks text)])
+    (if (null? blocks)
+      (xit-error "No conflict markers in this file")
+      (begin
+        (set! *xit-conflict-path* path)
+        (set! *xit-conflict-text* text)
+        (set! *xit-conflict-blocks* blocks)
+        (set! *xit-conflict-choices* (map (lambda (_) #false) blocks))
+        (set! *xit-conflict-index* 0)
+        (xit-render-conflict!))))
+  void)
+
+;;@doc
+;; Move to the next conflict block in the diff buffer
+(define (git-conflict-next)
+  (if (xit-conflict-active?)
+    (let ([total (length *xit-conflict-blocks*)])
+      (set! *xit-conflict-index*
+        (if (>= (+ *xit-conflict-index* 1) total) 0 (+ *xit-conflict-index* 1)))
+      (xit-render-conflict!)
+      (xit-info (string-append "Conflict block "
+                 (number->string (+ *xit-conflict-index* 1))
+                 " of "
+                 (number->string total))))
+    (xit-error "No active conflict"))
+  void)
+
+;;@doc
+;; Move to the previous conflict block in the diff buffer
+(define (git-conflict-prev)
+  (if (xit-conflict-active?)
+    (let ([total (length *xit-conflict-blocks*)])
+      (set! *xit-conflict-index*
+        (if (<= (- *xit-conflict-index* 1) 0) (- total 1) (- *xit-conflict-index* 1)))
+      (xit-render-conflict!)
+      (xit-info (string-append "Conflict block "
+                 (number->string (+ *xit-conflict-index* 1))
+                 " of "
+                 (number->string total))))
+    (xit-error "No active conflict"))
+  void)
+
+(define (xit-accept-conflict-block! choice label)
+  (if (xit-conflict-active?)
+    (let* ([total (length *xit-conflict-blocks*)]
+           [accepted (+ *xit-conflict-index* 1)])
+      (set! *xit-conflict-choices*
+        (xit-list-replace *xit-conflict-choices* *xit-conflict-index* choice))
+      (when (< (+ *xit-conflict-index* 1) total)
+        (set! *xit-conflict-index* (+ *xit-conflict-index* 1)))
+      (xit-render-conflict!)
+      (xit-info (string-append "Accepted " label " for block "
+                 (number->string accepted))))
+    (xit-error "No active conflict"))
+  void)
+
+;;@doc
+;; Accept the OURS side of the active conflict block
+(define (git-conflict-ours)
+  (xit-accept-conflict-block! 'ours "ours"))
+
+;;@doc
+;; Accept the THEIRS side of the active conflict block
+(define (git-conflict-theirs)
+  (xit-accept-conflict-block! 'theirs "theirs"))
+
+;;@doc
+;; Keep both sides of the active conflict block
+(define (git-conflict-both)
+  (xit-accept-conflict-block! 'both "both"))
+
+;;@doc
+;; Write the resolved conflict file and stage it
+(define (git-conflict-save)
+  (if (not (xit-conflict-active?))
+    (xit-error "No active conflict")
+    (let ([remaining
+            (length (filter (lambda (c) (eq? c #false)) *xit-conflict-choices*))])
+      (if (> remaining 0)
+        (xit-error (string-append "Resolve all blocks first ("
+                    (number->string remaining)
+                    " remaining)"))
+        (let* ([path *xit-conflict-path*]
+               [resolved (resolve-conflict-blocks
+                          *xit-conflict-text*
+                          *xit-conflict-choices*)]
+               [res (begin
+                     (xit-write-file-text! (path-join *xit-dir* path) resolved)
+                     (git-stage-target! *xit-dir*
+                       (hash 'type 'entry 'section 'unmerged 'path path)))])
+          (set! *xit-conflict-path* #false)
+          (set! *xit-conflict-text* "")
+          (set! *xit-conflict-blocks* '())
+          (set! *xit-conflict-choices* '())
+          (set! *xit-conflict-index* 0)
+          (if (hash-ref res 'success)
+            (begin
+              (xit-info (hash-ref res 'message))
+              (xit-show-diff!
+                (git-diff-target *xit-dir*
+                  (hash 'type 'entry 'section 'staged 'path path)))
+              (xit-refresh-open-buffers!)
+              (xit-reload-all!))
+            (xit-error (hash-ref res 'message)))))))
+  void)
+
+;;@doc
+;; Continue a merge after all conflict blocks are resolved and staged
+(define (git-merge-continue)
+  (unless *xit-dir*
+    (set! *xit-dir* (git-repo-root (get-helix-cwd))))
+  (when *xit-dir*
+    (if (not (git-merge-in-progress? *xit-dir*))
+      (xit-error "No merge in progress")
+      (let ([unmerged (hash-ref (git-status-entries *xit-dir*) 'unmerged)])
+        (if (pair? unmerged)
+          (xit-error "Conflicts are still unresolved")
+          (let ([res (git-merge-continue! *xit-dir*)])
+            (if (hash-ref res 'ok)
+              (begin
+                (xit-info "Merge complete")
+                (xit-refresh-open-buffers!)
+                (xit-reload-all!))
+              (xit-error (hash-ref res 'stderr))))))))
+  void)
+
+;;@doc
+;; Abort the merge currently in progress
+(define (git-merge-abort)
+  (unless *xit-dir*
+    (set! *xit-dir* (git-repo-root (get-helix-cwd))))
+  (when *xit-dir*
+    (if (not (git-merge-in-progress? *xit-dir*))
+      (xit-error "No merge in progress")
+      (let ([res (git-merge-abort! *xit-dir*)])
+        (if (hash-ref res 'ok)
+          (begin
+            (xit-info "Merge aborted")
+            (xit-refresh-open-buffers!)
+            (xit-reload-all!))
+          (xit-error (hash-ref res 'stderr))))))
+  void)
 
 ;@doc
 ;; Open or focus the branch manager buffer
@@ -1138,7 +1435,14 @@
 ;;@doc
 ;; Close the active git buffer and reload files changed by git operations.
 (define (git-close)
-  (helix.buffer-close!)
+  (let ([current (xit-current-doc-id)])
+    (when (and *xit-diff-split?*
+           (or (equal? current *xit-diff-doc-id*)
+             (equal? current *xit-diff-old-doc-id*)
+             (equal? current *xit-diff-new-doc-id*)))
+      (xit-close-split! #false))
+    (when (and current (editor-doc-exists? current))
+      (helix.buffer-close!)))
   (xit-reload-all!))
 
 ;;@doc
@@ -1217,6 +1521,10 @@
     ":git-resolve-ours"
     "T"
     ":git-resolve-theirs"
+    "M"
+    ":git-merge-continue"
+    "X"
+    ":git-merge-abort"
     "c"
     ":git-commit"
     "C"
@@ -1283,7 +1591,24 @@
       ":git-commit-abort")))
 
 (define XIT-DIFF-KEYMAPS
-  (let ([keys (hash "q" ":git-close")])
+  (let ([keys
+          (hash
+            "q"
+            ":git-close"
+            "v"
+            ":git-diff-toggle-split"
+            "n"
+            ":git-conflict-next"
+            "p"
+            ":git-conflict-prev"
+            "O"
+            ":git-conflict-ours"
+            "T"
+            ":git-conflict-theirs"
+            "B"
+            ":git-conflict-both"
+            "s"
+            ":git-conflict-save")])
     (hash "normal" keys "select" keys)))
 
 ;; Git-like commit: :w on the commit editor saves the message file and commits.

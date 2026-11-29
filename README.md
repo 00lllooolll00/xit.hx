@@ -77,6 +77,13 @@ still points at the upstream of the branch it was created from, xit uses
 `q`, committing (or aborting), pulling and pushing reload all open Helix files
 from disk.
 
+During a merge, `*git*` shows `Merging: <branch> (N unresolved)`. Open an
+unmerged file with `ret`/`tab` or `:git-diff`; in `*git-diff*`, `n`/`p` move
+between conflict blocks, `O`/`T`/`B` accept ours/theirs/both, and `s` writes and
+stages the resolved file. Back in `*git*`, `M` continues the merge and `X`
+aborts it. Press `v` in `*git-diff*` to toggle a real Helix vertical split with
+old on the left and new on the right; press `v` again to return to one buffer.
+
 The `Head:` line shows the current branch, upstream, ahead/behind counts and
 whether it needs a push or pull. The `Commit Graph` section shows the full
 history of every local branch, with remote-only commits and remote decorations
