@@ -25,6 +25,7 @@
   git-discard
   git-open
   git-fold-toggle
+  git-activate-target
   git-diff
   git-resolve-ours
   git-resolve-theirs
@@ -494,18 +495,54 @@
 
 (define (git . args) (apply Git args))
 
+;; Never let `s` stage raw conflict markers from the git status screen.
+;; An unmerged target opens the block-level conflict diff instead.
+(define (xit-unmerged-target? target)
+  (and (hash-ref target 'type)
+    (or (and (eq? (hash-ref target 'type) 'entry)
+         (eq? (hash-ref target 'section) 'unmerged))
+      (and (eq? (hash-ref target 'type) 'section-header)
+        (eq? (hash-ref target 'section) 'unmerged)))))
+
+(define (xit-has-unmerged-target? targets)
+  (cond
+    [(null? targets) #false]
+    [(xit-unmerged-target? (car targets)) #true]
+    [else (xit-has-unmerged-target? (cdr targets))]))
+
+(define (xit-open-conflict-targets targets)
+  (let ([path
+          (or
+            (let loop ([targets targets])
+              (cond
+                [(null? targets) #false]
+                [(and (eq? (hash-ref (car targets) 'type) 'entry)
+                    (eq? (hash-ref (car targets) 'section) 'unmerged))
+                  (hash-ref (car targets) 'path)]
+                [else (loop (cdr targets))]))
+            (let ([unmerged (hash-ref (git-status-entries *xit-dir*) 'unmerged)])
+              (if (null? unmerged) #false (cdr (car unmerged)))))])
+    (if path
+      (begin
+        (git-conflict-open! path)
+        (xit-info "Choose a line or V-select a block, then press s"))
+      (xit-error "Open an unmerged file to resolve its conflicts"))))
+
 ;;@doc
 ;; Stage every selected file in the git buffer (Helix multi-cursor / line selection)
 (define (git-stage-selection)
   (unless (git-buffer-alive?)
     (xit-error "No active git buffer"))
   (when (git-buffer-alive?)
-    (let ([res (git-stage-targets! *xit-dir* (current-selection-targets))])
-      (if (hash-ref res 'success)
-        (begin
-          (xit-info (hash-ref res 'message))
-          (refresh-git-buffer!))
-        (xit-error (hash-ref res 'message))))))
+    (let ([targets (current-selection-targets)])
+      (if (xit-has-unmerged-target? targets)
+        (xit-open-conflict-targets targets)
+        (let ([res (git-stage-targets! *xit-dir* targets)])
+          (if (hash-ref res 'success)
+            (begin
+              (xit-info (hash-ref res 'message))
+              (refresh-git-buffer!))
+            (xit-error (hash-ref res 'message))))))))
 
 ;;@doc
 ;; Unstage every selected file in the git buffer (undo staging for a selection)
@@ -529,12 +566,26 @@
   (when (git-buffer-alive?)
     (if (> (length (current-selection-line-numbers)) 1)
       (git-stage-selection)
-      (let ([res (git-stage-target! *xit-dir* (current-buffer-target))])
-        (if (hash-ref res 'success)
-          (begin
-            (xit-info (hash-ref res 'message))
-            (refresh-git-buffer!))
-          (xit-error (hash-ref res 'message)))))))
+      (let ([target (current-buffer-target)])
+        (if (xit-unmerged-target? target)
+          (xit-open-conflict-targets (list target))
+          (let ([res (git-stage-target! *xit-dir* target)])
+            (if (hash-ref res 'success)
+              (begin
+                (xit-info (hash-ref res 'message))
+                (refresh-git-buffer!))
+              (xit-error (hash-ref res 'message)))))))))
+
+;;@doc
+;; Enter opens the block conflict diff; tab still toggles the inline diff.
+(define (git-activate-target)
+  (unless (git-buffer-alive?)
+    (xit-error "No active git buffer"))
+  (when (git-buffer-alive?)
+    (let ([target (current-buffer-target)])
+      (if (xit-unmerged-target? target)
+        (xit-open-conflict-targets (list target))
+        (git-fold-toggle)))))
 
 ;;@doc
 ;; Unstage file or section under cursor, or all selected files when a selection
@@ -709,9 +760,6 @@
            [line (get-current-line-number)]
            [type (hash-ref target 'type)])
       (cond
-        [(and (eq? type 'entry)
-            (eq? (hash-ref target 'section) 'unmerged))
-          (git-conflict-open! (hash-ref target 'path))]
         [(eq? type 'entry)
           (let ([path (hash-ref target 'path)])
             (set! *xit-expanded-paths*
@@ -1609,7 +1657,7 @@
     "D"
     ":git-discard"
     "ret"
-    ":git-fold-toggle"
+    ":git-activate-target"
     "tab"
     ":git-fold-toggle"
     "o"
