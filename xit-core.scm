@@ -1128,7 +1128,7 @@
   (let* ([header
            (list
              (string-append "# Conflict: " path)
-             "# [n/p] block  [O] ours  [T] theirs  [B] both  [s] save + stage  [v] split view")]
+             "# [n/p] block  [s] stage line  [V+j,s] both  [S] save  [v] split")]
          [total (length blocks)])
     (let loop ([blocks blocks] [i 0] [body '()])
       (if (null? blocks)
@@ -1226,11 +1226,9 @@
         (emit! "  ret/tab  Fold/unfold file diff (or show commit diff)")
         (emit! "  o        Open file in editor")
         (emit! "  :git-diff Show diff buffer (all selected files when a selection is active)")
-        (emit! "  O        Resolve conflict using OURS version")
-        (emit! "  T        Resolve conflict using THEIRS version")
         (emit! "  M        Continue merge after conflicts are staged")
         (emit! "  X        Abort current merge")
-        (emit! "  In *git-diff*: v split diff; n/p/O/T/B/s resolve conflict blocks")
+        (emit! "  In *git-diff*: v split; s stage line; V+j,s accept both; S save")
         (emit! "  c        Open commit editor; :w writes and commits")
         (emit! "  C        Amend last commit")
         (emit! "  S        Stage all changes")

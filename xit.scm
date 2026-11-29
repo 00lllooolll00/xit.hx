@@ -36,6 +36,7 @@
   git-conflict-theirs
   git-conflict-both
   git-conflict-save
+  git-conflict-stage-block
   git-diff-toggle-split
   git-commit
   git-commit-amend
@@ -866,6 +867,67 @@
       [(= i index) (loop (cdr items) (+ i 1) (cons value acc))]
       [else (loop (cdr items) (+ i 1) (cons (car items) acc))])))
 
+(define (xit-conflict-choice-label choice)
+  (cond
+    [(eq? choice 'ours) "ours"]
+    [(eq? choice 'theirs) "theirs"]
+    [(eq? choice 'both) "both"]
+    [else "unresolved"]))
+
+;; The rendered conflict diff has one label line per block.
+(define (xit-conflict-block-at-line n)
+  (let loop ([remaining (split-many *xit-diff-text* "\n")] [i 0] [index -1])
+    (cond
+      [(null? remaining) index]
+      [(> i n) index]
+      [else
+        (loop (cdr remaining) (+ i 1)
+          (if (starts-with? (car remaining) "@@ conflict ")
+            (+ index 1)
+            index))])))
+
+(define (xit-current-selection-line-numbers)
+  (let ([doc-id (xit-current-doc-id)])
+    (if (and doc-id (editor-doc-exists? doc-id))
+      (let* ([rope (editor->text doc-id)]
+             [len (text.rope-len-chars rope)]
+             [line-count (text.rope-len-lines rope)]
+             [ranges (selection->ranges (current-selection-object))]
+             [lines '()])
+        (for-each
+          (lambda (range)
+            (let* ([span (range->span range)]
+                   [from (min (car span) len)]
+                   [to (min (cadr span) len)]
+                   [start (text.rope-char->line rope from)]
+                   [end (text.rope-char->line rope to)])
+              (let loop ([ln start])
+                (when (<= ln end)
+                  (set! lines (cons ln lines))
+                  (loop (+ ln 1))))))
+          ranges)
+        (filter (lambda (ln) (and (>= ln 0) (< ln line-count)))
+          (xit-unique-lines (reverse lines))))
+      '())))
+
+;; A single line chooses by its marker: "-" ours, "+" theirs, label both.
+(define (xit-conflict-cursor-selection)
+  (if (not (xit-conflict-active?))
+    #false
+    (let* ([n (get-current-line-number)]
+           [line (xit-line-at (split-many *xit-diff-text* "\n") n)]
+           [choice
+             (cond
+               [(starts-with? line "-") 'ours]
+               [(starts-with? line "+") 'theirs]
+               [(starts-with? line "@@ conflict ") 'both]
+               [else #false])]
+           [block (xit-conflict-block-at-line n)])
+      (and choice
+        (>= block 0)
+        (< block (length *xit-conflict-blocks*))
+        (cons block choice)))))
+
 (define (xit-render-conflict!)
   (when (xit-conflict-active?)
     (set! *xit-diff-text*
@@ -917,6 +979,41 @@
                  " of "
                  (number->string total))))
     (xit-error "No active conflict"))
+  void)
+
+(define (xit-next-unresolved-block start)
+  (let* ([total (length *xit-conflict-blocks*)]
+         [choices *xit-conflict-choices*])
+    (let loop ([offset 0])
+      (let* ([index (modulo (+ start offset) total)]
+             [choice (if (< index (length choices)) (list-ref choices index) #false)])
+        (if (eq? choice #false)
+          index
+          (if (>= offset total) start (loop (+ offset 1))))))))
+
+;;@doc
+;; Stage the conflict block under the cursor; a Helix selection means both.
+(define (git-conflict-stage-block)
+  (if (not (xit-conflict-active?))
+    (xit-error "No active conflict")
+    (let* ([n (get-current-line-number)]
+           [block (xit-conflict-block-at-line n)]
+           [selecting? (> (length (xit-current-selection-line-numbers)) 1)]
+           [choice (if selecting? 'both
+                    (let ([selection (xit-conflict-cursor-selection)])
+                      (and selection (cdr selection))))])
+      (if (or (< block 0)
+           (>= block (length *xit-conflict-blocks*))
+           (not choice))
+        (xit-error "Put the cursor on a conflict block")
+        (begin
+          (set! *xit-conflict-choices*
+            (xit-list-replace *xit-conflict-choices* block choice))
+          (set! *xit-conflict-index* (xit-next-unresolved-block block))
+          (xit-render-conflict!)
+          (xit-info (string-append "Staged " (xit-conflict-choice-label choice)
+                     " for block "
+                     (number->string (+ block 1))))))))
   void)
 
 (define (xit-accept-conflict-block! choice label)
@@ -1520,10 +1617,6 @@
     ":git-fold-toggle"
     "o"
     ":git-open"
-    "O"
-    ":git-resolve-ours"
-    "T"
-    ":git-resolve-theirs"
     "M"
     ":git-merge-continue"
     "X"
@@ -1604,13 +1697,9 @@
             ":git-conflict-next"
             "p"
             ":git-conflict-prev"
-            "O"
-            ":git-conflict-ours"
-            "T"
-            ":git-conflict-theirs"
-            "B"
-            ":git-conflict-both"
             "s"
+            ":git-conflict-stage-block"
+            "S"
             ":git-conflict-save")])
     (hash "normal" keys "select" keys)))
 
