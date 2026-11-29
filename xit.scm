@@ -1024,7 +1024,8 @@
         *xit-conflict-choices*
         *xit-conflict-index*
         *xit-conflict-head-label*
-        *xit-conflict-incoming-label*))
+        *xit-conflict-incoming-label*
+        *xit-conflict-text*))
     (xit-show-diff! *xit-diff-text*)
     (let ([line (xit-conflict-focused-line *xit-conflict-index*)])
       (enqueue-thread-local-callback

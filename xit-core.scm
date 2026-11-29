@@ -1140,7 +1140,28 @@
     (reverse (split-many (hash-ref block 'ours) "\n"))
     (reverse (split-many (hash-ref block 'theirs) "\n"))))
 
-(define (format-conflict-diff path blocks choices index [head-label "HEAD"] [incoming-label "incoming"])
+(define (list-take n xs)
+  (if (or (= n 0) (null? xs))
+    '()
+    (cons (car xs) (list-take (- n 1) (cdr xs)))))
+
+(define (list-drop n xs)
+  (if (or (= n 0) (null? xs))
+    xs
+    (list-drop (- n 1) (cdr xs))))
+
+(define (conflict-before-lines text block [radius 2])
+  (let* ([lines (split-many text "\n")]
+         [start (hash-ref block 'start)]
+         [from (if (>= start radius) (- start radius) 0)])
+    (list-take (- start from) (list-drop from lines))))
+
+(define (conflict-after-lines text block [radius 2])
+  (let* ([lines (split-many text "\n")]
+         [end (hash-ref block 'end)])
+    (list-take radius (list-drop (+ end 1) lines))))
+
+(define (format-conflict-diff path blocks choices index [head-label "HEAD"] [incoming-label "incoming"] [text ""])
   (let* ([total (length blocks)]
          [resolved (length (filter (lambda (c) c) choices))]
          [all-resolved? (= resolved total)]
@@ -1163,6 +1184,8 @@
         (let* ([block (car blocks)]
                [choice (if (< i (length choices)) (list-ref choices i) #false)]
                [marker (if (= i index) " <<" "")]
+               [before (conflict-before-lines text block)]
+               [after (conflict-after-lines text block)]
                [label
                  (string-append
                    "@@ conflict "
@@ -1178,17 +1201,21 @@
                  (if choice
                    (append
                      (list label)
+                     before
                      (resolved-conflict-lines choice block)
+                     after
                      (if (= i index) (list "# [u] reopen this block") '()))
                    (append
                      (list label)
+                     before
                      (cons "<<<< HEAD"
                        (append
                          (split-many (hash-ref block 'ours) "\n")
                          (cons "======="
                            (append
                              (split-many (hash-ref block 'theirs) "\n")
-                             (list (string-append ">>>> " incoming-label))))))))])
+                             (cons (string-append ">>>> " incoming-label)
+                               after)))))))])
           (loop (cdr blocks) (+ i 1) (append (reverse chunk) body)))))))
 
 (define (git-branch-diff dir current selected)
