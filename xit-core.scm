@@ -1260,7 +1260,7 @@
         (emit! "  q        Close git buffer")
         (emit! ""))
       (begin
-        (emit! "Keys:    [s] stage  [u] unstage  [D] discard  [B] branches  [ret] fold diff  [?] help")
+        (emit! "Keys:    [s] stage  [u] unstage  [D] discard  [B] branches  [tab] fold  [ret] conflict  [?] help")
         (emit! "")))
 
     ;; Unmerged (Conflicts)
