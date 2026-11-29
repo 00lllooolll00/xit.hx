@@ -86,16 +86,21 @@ resolver instead of staging raw conflict markers.
 In `*git-diff*`, each conflict uses familiar markers with real names:
 
 ```text
+shared top
+context line
 <<<< HEAD
 block one current
   =======
 block one incoming
 >>>> test/merge-conflict-incoming
+context line
+shared bottom
 ```
 
-Only the markers are colored: `<<<< HEAD` is red, `=======` is orange, and
-`>>>> <branch>` is green. The conflict text itself stays normal. The separator
-is indented here only to keep patch checks happy.
+A couple of lines around each block are shown for context; the rest of the file
+is not. Only the markers are colored: both `<<<< HEAD` and `>>>> <branch>` are
+red, and `=======` is orange. The conflict text stays at normal foreground. The
+separator is indented here only to keep patch checks happy.
 
 Put the cursor between `<<<< HEAD` and `=======` and press `s` to accept the
 current branch, or between `=======` and `>>>> incoming` to accept the incoming
