@@ -38,6 +38,14 @@
   git-branch-checkout!
   git-branch-delete!
   git-branch-merge!
+  git-merge-in-progress?
+  git-merge-branch-name
+  git-merge-continue!
+  git-merge-abort!
+  parse-conflict-blocks
+  resolve-conflict-blocks
+  split-diff-columns
+  format-conflict-diff
   git-branch-diff
   commit-display-lines
   commits-display-lines
@@ -971,6 +979,182 @@
           'message
           (hash-ref res 'stderr))])))
 
+;; Merge in progress helpers. MERGE_HEAD exists only while a merge is unresolved.
+(define (git-merge-in-progress? dir)
+  (hash-ref (git-exec dir '("rev-parse" "--verify" "MERGE_HEAD")) 'ok))
+
+(define (git-merge-branch-name dir)
+  (let ([res (git-exec dir '("rev-parse" "MERGE_HEAD"))])
+    (if (hash-ref res 'ok)
+      (let* ([hash (trim (hash-ref res 'stdout))]
+             [refs (git-exec dir
+                    (list "for-each-ref" "--points-at" hash
+                      "--format=%(refname:short)"
+                      "refs/heads"))]
+             [out (trim (hash-ref refs 'stdout))])
+        (if (string=? out "") hash out))
+      #false)))
+
+(define (git-merge-continue! dir)
+  (git-exec dir '("-c" "core.editor=true" "merge" "--continue")))
+
+(define (git-merge-abort! dir)
+  (git-exec dir '("merge" "--abort")))
+
+;; Conflict blocks are the regions between <<<<<<< and >>>>>>> markers.
+(define (chosen-conflict-lines choice ours theirs)
+  (cond
+    [(eq? choice 'theirs) (reverse theirs)]
+    [(eq? choice 'both) (append (reverse ours) (reverse theirs))]
+    [else (reverse ours)]))
+
+(define (parse-conflict-blocks text)
+  (let loop ([lines (split-many text "\n")]
+             [index 0]
+             [side 'none]
+             [ours '()]
+             [theirs '()]
+             [start 0]
+             [blocks '()])
+    (cond
+      [(null? lines) (reverse blocks)]
+      [else
+        (let ([line (car lines)])
+          (cond
+            [(and (eq? side 'none) (starts-with? line "<<<<<<< "))
+              (loop (cdr lines) (+ index 1) 'ours '() '() index blocks)]
+            [(and (eq? side 'ours) (starts-with? line "======="))
+              (loop (cdr lines) (+ index 1) 'theirs ours '() start blocks)]
+            [(and (eq? side 'theirs) (starts-with? line ">>>>>>> "))
+              (let ([block (hash 'ours (string-join (reverse ours) "\n")
+                            'theirs
+                            (string-join (reverse theirs) "\n")
+                            'start
+                            start
+                            'end
+                            index)])
+                (loop (cdr lines) (+ index 1) 'none '() '() 0
+                  (cons block blocks)))]
+            [(eq? side 'ours)
+              (loop (cdr lines) (+ index 1) side (cons line ours) theirs start blocks)]
+            [(eq? side 'theirs)
+              (loop (cdr lines) (+ index 1) side ours (cons line theirs) start blocks)]
+            [else
+              (loop (cdr lines) (+ index 1) 'none '() '() 0 blocks)]))])))
+
+(define (resolve-conflict-blocks text choices)
+  (let loop ([lines (split-many text "\n")]
+             [remaining choices]
+             [acc '()])
+    (cond
+      [(null? lines) (string-join (reverse acc) "\n")]
+      [(starts-with? (car lines) "<<<<<<< ")
+        (let collect ([ls (cdr lines)] [ours '()] [theirs '()] [side 'ours])
+          (cond
+            [(null? ls)
+              (loop '() (cdr remaining)
+                (append (reverse
+                         (chosen-conflict-lines
+                           (if (pair? remaining) (car remaining) 'ours)
+                           ours
+                           theirs))
+                  acc))]
+            [(starts-with? (car ls) "=======")
+              (collect (cdr ls) ours theirs 'theirs)]
+            [(starts-with? (car ls) ">>>>>>> ")
+              (loop (cdr ls) (cdr remaining)
+                (append (reverse
+                         (chosen-conflict-lines
+                           (if (pair? remaining) (car remaining) 'ours)
+                           ours
+                           theirs))
+                  acc))]
+            [(eq? side 'ours)
+              (collect (cdr ls) (cons (car ls) ours) theirs side)]
+            [else
+              (collect (cdr ls) ours (cons (car ls) theirs) side)]))]
+      [else (loop (cdr lines) remaining (cons (car lines) acc))])))
+
+;; Helpers for the side-by-side diff view. Everything here is plain text; the
+;; editor layer decides where the columns are displayed.
+(define (blank-lines n)
+  (if (<= n 0)
+    '()
+    (cons "" (blank-lines (- n 1)))))
+
+(define (split-diff-columns text)
+  (let loop ([lines (split-many text "\n")]
+             [left '()]
+             [right '()])
+    (cond
+      [(null? lines)
+        (let* ([old-lines (reverse left)]
+               [new-lines (reverse right)]
+               [count (max (length old-lines) (length new-lines))])
+          (cons
+            (string-join
+              (append old-lines (blank-lines (- count (length old-lines))))
+              "\n")
+            (string-join
+              (append new-lines (blank-lines (- count (length new-lines))))
+              "\n")))]
+      [else
+        (let ([line (car lines)])
+          (cond
+            [(or (starts-with? line "diff --git ")
+                (starts-with? line "index ")
+                (starts-with? line "--- ")
+                (starts-with? line "+++ ")
+                (starts-with? line "\\ No newline"))
+              (loop (cdr lines) left right)]
+            [(starts-with? line "@@")
+              (loop (cdr lines) (cons line left) (cons line right))]
+            [(starts-with? line "+")
+              (loop (cdr lines) left (cons (substring line 1) right))]
+            [(starts-with? line "-")
+              (loop (cdr lines) (cons (substring line 1) left) right)]
+            [else
+              (loop (cdr lines) (cons line left) (cons line right))]))])))
+
+(define (conflict-choice-word choice)
+  (cond
+    [(eq? choice 'ours) "ours"]
+    [(eq? choice 'theirs) "theirs"]
+    [(eq? choice 'both) "both"]
+    [else "unresolved"]))
+
+(define (format-conflict-diff path blocks choices index)
+  (let* ([header
+           (list
+             (string-append "# Conflict: " path)
+             "# [n/p] block  [O] ours  [T] theirs  [B] both  [s] save + stage  [v] split view")]
+         [total (length blocks)])
+    (let loop ([blocks blocks] [i 0] [body '()])
+      (if (null? blocks)
+        (string-join (append header (reverse body)) "\n")
+        (let* ([block (car blocks)]
+               [choice (if (< i (length choices)) (list-ref choices i) #false)]
+               [marker (if (= i index) " <<" "")]
+               [label
+                 (string-append
+                   "@@ conflict "
+                   (number->string (+ i 1))
+                   " of "
+                   (number->string total)
+                   " ["
+                   (conflict-choice-word choice)
+                   "]"
+                   marker
+                   " @@")]
+               [ours
+                 (map (lambda (line) (string-append "-" line))
+                   (split-many (hash-ref block 'ours) "\n"))]
+               [theirs
+                 (map (lambda (line) (string-append "+" line))
+                   (split-many (hash-ref block 'theirs) "\n"))]
+               [chunk (append (list label) ours theirs)])
+          (loop (cdr blocks) (+ i 1) (append (reverse chunk) body)))))))
+
 (define (git-branch-diff dir current selected)
   (let ([res (git-exec dir (list "diff" (string-append current "..." selected)))])
     (hash-ref res 'stdout)))
@@ -1022,6 +1206,12 @@
     ;; Header
     (emit! (string-append "Head:    " (head-display head-info)))
     (emit! (string-append "Repo:    " repo-dir))
+    (when (git-merge-in-progress? repo-dir)
+      (emit! (string-append "Merging: "
+              (or (git-merge-branch-name repo-dir) "unknown")
+              " ("
+              (number->string (length unmerged))
+              " unresolved)")))
     (emit! "")
 
     ;; Help or Keys banner
@@ -1037,13 +1227,16 @@
         (emit! "  :git-diff Show diff buffer (all selected files when a selection is active)")
         (emit! "  O        Resolve conflict using OURS version")
         (emit! "  T        Resolve conflict using THEIRS version")
+        (emit! "  M        Continue merge after conflicts are staged")
+        (emit! "  X        Abort current merge")
+        (emit! "  In *git-diff*: v split diff; n/p/O/T/B/s resolve conflict blocks")
         (emit! "  c        Open commit editor; :w writes and commits")
         (emit! "  C        Amend last commit")
         (emit! "  S        Stage all changes")
         (emit! "  U        Unstage all changes")
         (emit! "  P        Git push")
         (emit! "  p        Git pull")
-        (emit! "  b        Open branch manager")
+        (emit! "  B        Open branch manager")
         (emit! "  r        Refresh status")
         (emit! "  :git-save Apply edited buffer to git")
         (emit! "  q        Close git buffer")
