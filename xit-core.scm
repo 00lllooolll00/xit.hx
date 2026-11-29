@@ -1116,19 +1116,35 @@
             [else
               (loop (cdr lines) (cons line left) (cons line right))]))])))
 
-(define (conflict-choice-word choice)
+(define (conflict-choice-word choice [head-label "HEAD"] [incoming-label "incoming"])
   (cond
-    [(eq? choice 'ours) "ours"]
-    [(eq? choice 'theirs) "theirs"]
-    [(eq? choice 'both) "both"]
+    [(eq? choice 'ours) head-label]
+    [(eq? choice 'theirs) incoming-label]
+    [(eq? choice 'both) (string-append head-label " + " incoming-label)]
     [else "unresolved"]))
 
-(define (format-conflict-diff path blocks choices index)
-  (let* ([header
-           (list
-             (string-append "# Conflict: " path)
-             "# [n/p] block  [s] stage line  [V+j,s] both  [S] save  [v] split")]
-         [total (length blocks)])
+(define (resolved-conflict-lines choice block)
+  (chosen-conflict-lines choice
+    (reverse (split-many (hash-ref block 'ours) "\n"))
+    (reverse (split-many (hash-ref block 'theirs) "\n"))))
+
+(define (format-conflict-diff path blocks choices index [head-label "HEAD"] [incoming-label "incoming"])
+  (let* ([total (length blocks)]
+         [resolved (length (filter (lambda (c) c) choices))]
+         [all-resolved? (= resolved total)]
+         [header
+           (append
+             (list
+               (string-append "# Conflict: " path)
+               (string-append "# HEAD: " head-label "   Incoming: " incoming-label)
+               (string-append "# Resolved "
+                 (number->string resolved)
+                 "/"
+                 (number->string total)
+                 "  [s] accept  [u] reopen  [n/p] blocks  [S] save  [v] split"))
+             (if all-resolved?
+               (list "# All conflicts resolved - press S to save + stage")
+               '()))])
     (let loop ([blocks blocks] [i 0] [body '()])
       (if (null? blocks)
         (string-join (append header (reverse body)) "\n")
@@ -1142,17 +1158,22 @@
                    " of "
                    (number->string total)
                    " ["
-                   (conflict-choice-word choice)
+                   (conflict-choice-word choice head-label incoming-label)
                    "]"
                    marker
                    " @@")]
-               [ours
-                 (map (lambda (line) (string-append "-" line))
-                   (split-many (hash-ref block 'ours) "\n"))]
-               [theirs
-                 (map (lambda (line) (string-append "+" line))
-                   (split-many (hash-ref block 'theirs) "\n"))]
-               [chunk (append (list label) ours theirs)])
+               [chunk
+                 (if choice
+                   (append
+                     (list label)
+                     (resolved-conflict-lines choice block)
+                     (if (= i index) (list "# [u] reopen this block") '()))
+                   (append
+                     (list label)
+                     (map (lambda (line) (string-append "-" line))
+                       (split-many (hash-ref block 'ours) "\n"))
+                     (map (lambda (line) (string-append "+" line))
+                       (split-many (hash-ref block 'theirs) "\n"))))])
           (loop (cdr blocks) (+ i 1) (append (reverse chunk) body)))))))
 
 (define (git-branch-diff dir current selected)
@@ -1213,7 +1234,9 @@
                           (hash 'type 'entry 'section section 'path path))
                         (format-conflict-diff path blocks
                           (map (lambda (_) #false) blocks)
-                          0)))
+                          0
+                          (hash-ref head-info 'branch)
+                          (or (git-merge-branch-name repo-dir) "incoming"))))
                     (git-diff-target repo-dir
                       (hash 'type 'entry 'section section 'path path)))])
             (for-each
@@ -1247,7 +1270,7 @@
         (emit! "  :git-diff Show diff buffer (all selected files when a selection is active)")
         (emit! "  M        Continue merge after conflicts are staged")
         (emit! "  X        Abort current merge")
-        (emit! "  In *git-diff*: v split; s stage line; V+j,s accept both; S save")
+        (emit! "  In *git-diff*: v split; s accept; V+j,s both; u reopen; S save")
         (emit! "  c        Open commit editor; :w writes and commits")
         (emit! "  C        Amend last commit")
         (emit! "  S        Stage all changes")

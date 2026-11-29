@@ -38,6 +38,7 @@
   git-conflict-both
   git-conflict-save
   git-conflict-stage-block
+  git-conflict-undo
   git-diff-toggle-split
   git-commit
   git-commit-amend
@@ -134,6 +135,8 @@
 (define *xit-diff-new-doc-id* #false)
 (define *xit-diff-split?* #false)
 (define *xit-conflict-path* #false)
+(define *xit-conflict-head-label* "HEAD")
+(define *xit-conflict-incoming-label* "incoming")
 (define *xit-conflict-text* "")
 (define *xit-conflict-blocks* '())
 (define *xit-conflict-choices* '())
@@ -916,12 +919,13 @@
 
 (define (xit-conflict-choice-label choice)
   (cond
-    [(eq? choice 'ours) "ours"]
-    [(eq? choice 'theirs) "theirs"]
-    [(eq? choice 'both) "both"]
+    [(eq? choice 'ours) *xit-conflict-head-label*]
+    [(eq? choice 'theirs) *xit-conflict-incoming-label*]
+    [(eq? choice 'both)
+      (string-append *xit-conflict-head-label* " + "
+        *xit-conflict-incoming-label*)]
     [else "unresolved"]))
 
-;; The rendered conflict diff has one label line per block.
 (define (xit-conflict-block-at-line n)
   (let loop ([remaining (split-many *xit-diff-text* "\n")] [i 0] [index -1])
     (cond
@@ -975,13 +979,30 @@
         (< block (length *xit-conflict-blocks*))
         (cons block choice)))))
 
+(define (xit-conflict-focused-line index)
+  (let loop ([lines (split-many *xit-diff-text* "\n")]
+             [line 0]
+             [seen -1])
+    (cond
+      [(null? lines) 0]
+      [(starts-with? (car lines) "@@ conflict ")
+        (if (= (+ seen 1) index)
+          line
+          (loop (cdr lines) (+ line 1) (+ seen 1)))]
+      [else (loop (cdr lines) (+ line 1) seen)])))
+
 (define (xit-render-conflict!)
   (when (xit-conflict-active?)
     (set! *xit-diff-text*
       (format-conflict-diff *xit-conflict-path* *xit-conflict-blocks*
         *xit-conflict-choices*
-        *xit-conflict-index*))
-    (xit-show-diff! *xit-diff-text*))
+        *xit-conflict-index*
+        *xit-conflict-head-label*
+        *xit-conflict-incoming-label*))
+    (xit-show-diff! *xit-diff-text*)
+    (let ([line (xit-conflict-focused-line *xit-conflict-index*)])
+      (enqueue-thread-local-callback
+        (lambda () (helix.goto-line (+ line 1))))))
   void)
 
 (define (git-conflict-open! path)
@@ -991,6 +1012,10 @@
       (xit-error "No conflict markers in this file")
       (begin
         (set! *xit-conflict-path* path)
+        (set! *xit-conflict-head-label*
+          (or (hash-ref (git-head-info *xit-dir*) 'branch) "HEAD"))
+        (set! *xit-conflict-incoming-label*
+          (or (git-merge-branch-name *xit-dir*) "incoming"))
         (set! *xit-conflict-text* text)
         (set! *xit-conflict-blocks* blocks)
         (set! *xit-conflict-choices* (map (lambda (_) #false) blocks))
@@ -1019,7 +1044,7 @@
   (if (xit-conflict-active?)
     (let ([total (length *xit-conflict-blocks*)])
       (set! *xit-conflict-index*
-        (if (<= (- *xit-conflict-index* 1) 0) (- total 1) (- *xit-conflict-index* 1)))
+        (modulo (- *xit-conflict-index* 1) total))
       (xit-render-conflict!)
       (xit-info (string-append "Conflict block "
                  (number->string (+ *xit-conflict-index* 1))
@@ -1048,18 +1073,46 @@
            [selecting? (> (length (xit-current-selection-line-numbers)) 1)]
            [choice (if selecting? 'both
                     (let ([selection (xit-conflict-cursor-selection)])
-                      (and selection (cdr selection))))])
-      (if (or (< block 0)
-           (>= block (length *xit-conflict-blocks*))
-           (not choice))
-        (xit-error "Put the cursor on a conflict block")
-        (begin
+                      (and selection (cdr selection))))]
+           [current-choice
+             (if (and (>= block 0) (< block (length *xit-conflict-choices*)))
+               (list-ref *xit-conflict-choices* block)
+               #false)])
+      (cond
+        [(or (< block 0)
+            (>= block (length *xit-conflict-blocks*))
+            (not choice))
+          (xit-error "Put the cursor on a conflict block")]
+        [current-choice
+          (xit-error "Block already resolved - press u to reopen")]
+        [else
           (set! *xit-conflict-choices*
             (xit-list-replace *xit-conflict-choices* block choice))
           (set! *xit-conflict-index* (xit-next-unresolved-block block))
           (xit-render-conflict!)
-          (xit-info (string-append "Staged " (xit-conflict-choice-label choice)
+          (xit-info (string-append "Accepted " (xit-conflict-choice-label choice)
                      " for block "
+                     (number->string (+ block 1))))])))
+  void)
+
+;;@doc
+;; Reopen the resolved conflict block under the cursor.
+(define (git-conflict-undo)
+  (if (not (xit-conflict-active?))
+    (xit-error "No active conflict")
+    (let* ([block (xit-conflict-block-at-line (get-current-line-number))]
+           [choice
+             (if (and (>= block 0) (< block (length *xit-conflict-choices*)))
+               (list-ref *xit-conflict-choices* block)
+               #false)])
+      (if (not choice)
+        (xit-error "Put the cursor on a resolved conflict block")
+        (begin
+          (set! *xit-conflict-choices*
+            (xit-list-replace *xit-conflict-choices* block #false))
+          (set! *xit-conflict-index* block)
+          (xit-render-conflict!)
+          (xit-info (string-append "Reopened conflict block "
                      (number->string (+ block 1))))))))
   void)
 
@@ -1078,19 +1131,21 @@
   void)
 
 ;;@doc
-;; Accept the OURS side of the active conflict block
+;; Accept the current branch side of the active conflict block
 (define (git-conflict-ours)
-  (xit-accept-conflict-block! 'ours "ours"))
+  (xit-accept-conflict-block! 'ours *xit-conflict-head-label*))
 
 ;;@doc
-;; Accept the THEIRS side of the active conflict block
+;; Accept the incoming branch side of the active conflict block
 (define (git-conflict-theirs)
-  (xit-accept-conflict-block! 'theirs "theirs"))
+  (xit-accept-conflict-block! 'theirs *xit-conflict-incoming-label*))
 
 ;;@doc
 ;; Keep both sides of the active conflict block
 (define (git-conflict-both)
-  (xit-accept-conflict-block! 'both "both"))
+  (xit-accept-conflict-block! 'both
+    (string-append *xit-conflict-head-label* " + "
+      *xit-conflict-incoming-label*)))
 
 ;;@doc
 ;; Write the resolved conflict file and stage it
@@ -1744,6 +1799,8 @@
             ":git-conflict-prev"
             "s"
             ":git-conflict-stage-block"
+            "u"
+            ":git-conflict-undo"
             "S"
             ":git-conflict-save")])
     (hash "normal" keys "select" keys)))
