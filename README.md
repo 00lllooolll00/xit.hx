@@ -57,8 +57,8 @@ handled literally, so no manual quoting is needed.
 | View diff in `*git-diff*` | `:git-diff` (or `:Git diff`); selected files via `:git-diff-selection` |
 | Fold / unfold a file's diff inline | `ret` or `tab` |
 | Open file | `o` |
-| Open branch manager | `b` or `:Git branches` |
-| Open full branch graph | `g` in `*git-branches*` or `:Git graph` |
+| Open branch manager | `B` or `:Git branches` |
+| Open full branch graph | `:Git graph` |
 | Refresh status | `r` |
 | Close xit buffer | `q` |
 | Show all keys | `?` |
@@ -71,9 +71,11 @@ discard those files. To view a combined diff of a selection, use
 is intentionally unbound; diffs stay accessible via commands and inline folds.
 
 More keys in `*git*`: `C` amend commit, `O` / `T` resolve conflicts, `S` / `U`
-stage or unstage all, `P` / `p` push or pull. Pushing a branch with no upstream
-uses `git push -u origin <branch>` when `origin` exists. Closing with `q`,
-committing (or aborting), and pulling reload all open Helix files from disk.
+stage or unstage all, `P` / `p` push or pull. On first push, or when a branch
+still points at the upstream of the branch it was created from, xit uses
+`git push --set-upstream origin <branch>` when `origin` exists. Closing with
+`q`, committing (or aborting), pulling and pushing reload all open Helix files
+from disk.
 
 The `Head:` line shows the current branch, upstream, ahead/behind counts and
 whether it needs a push or pull. The `Commit Graph` section shows the full
@@ -104,7 +106,10 @@ uses a different color from the active Helix theme.
 
 Unfolding a file's inline diff does not break the surrounding section: later
 files keep their modified/added/deleted colors, and the `M` status letter keeps
-its diff color too.
+its diff color too. Very long single lines can exhaust Helix's highlighting
+budget, so diff preview lines are shortened to 200 characters in the commit
+editor and status buffer. The staged diff sent to Git and the full diff in
+`*git-diff*` are never shortened.
 
 ### Branch manager
 
@@ -118,7 +123,6 @@ counts, status, last commit and subject.
 | Create and switch to new branch from selected branch | `c` |
 | Delete selected branch | `D` |
 | Merge selected branch into current branch | `M` |
-| Open full branch graph | `g` |
 | Pull / push | `p` / `P` |
 | Refresh / close / help | `r` / `q` / `?` |
 

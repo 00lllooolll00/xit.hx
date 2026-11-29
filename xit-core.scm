@@ -28,6 +28,9 @@
   git-unstage-all!
   git-commit!
   git-diff-target
+  normalize-diff-line
+  normalize-diff-text
+  git-push-args
   git-push!
   git-pull!
   git-branch-list
@@ -96,6 +99,29 @@
     (string-append
       (trim-right (substring name 0 (- max-author-length 3)))
       "...")))
+
+;; Preview-only formatting. Very long single lines can exhaust Helix's
+;; tree-sitter highlight match limit and lose their colors, so cut them for
+;; display only; the staged diff sent to Git stays untouched.
+(define max-diff-line-length 200)
+
+(define (normalize-diff-line line)
+  (let* ([len (string-length line)]
+         [clean (if (and (> len 0)
+                     (string=? (substring line (- len 1) len) "\r"))
+                 (substring line 0 (- len 1))
+                 line)])
+    (if (<= (string-length clean) max-diff-line-length)
+      clean
+      (string-append
+        (substring clean 0 (- max-diff-line-length 3))
+        "..."))))
+
+(define (normalize-diff-text text)
+  (string-join
+    (filter (lambda (line) (not (string=? (trim line) "")))
+      (map normalize-diff-line (split-many text "\n")))
+    "\n"))
 
 ;; Fixed-width columns used by the branch and commit views.
 (define (pad-right text width)
@@ -988,8 +1014,9 @@
                        (hash 'type 'entry 'section section 'path path))])
             (for-each
               (lambda (line)
-                (when (not (string=? line ""))
-                  (emit! (string-append "    " line))))
+                (let ([clean (normalize-diff-line line)])
+                  (when (not (string=? clean ""))
+                    (emit! (string-append "    " clean)))))
               (split-many diff "\n"))))))
 
     ;; Header
@@ -1022,7 +1049,7 @@
         (emit! "  q        Close git buffer")
         (emit! ""))
       (begin
-        (emit! "Keys:    [s] stage  [u] unstage  [D] discard  [b] branches  [ret] fold diff  [?] help")
+        (emit! "Keys:    [s] stage  [u] unstage  [D] discard  [B] branches  [ret] fold diff  [?] help")
         (emit! "")))
 
     ;; Unmerged (Conflicts)
@@ -1098,9 +1125,9 @@
     (if show-help?
       (begin
         (emit! "Keys:    [ret] checkout  [tab] diff  [c] create  [M] merge")
-        (emit! "Keys:    [D] delete  [g] graph  [p] pull  [P] push")
+        (emit! "Keys:    [D] delete  [p] pull  [P] push")
         (emit! "Keys:    [r] refresh  [q] close  [?] hide help"))
-      (emit! "Keys:    [ret] checkout  [tab] diff  [c] create  [D] delete  [M] merge  [g] graph  [?] help"))
+      (emit! "Keys:    [ret] checkout  [tab] diff  [c] create  [D] delete  [M] merge  [?] help"))
     (emit! "")
     (emit! (string-append "Branches (" (number->string (length branches)) ")"))
     (let loop ([remaining branches]
@@ -1493,9 +1520,26 @@
                     (git-exec dir '("diff")))])
           (hash-ref res 'stdout))])))
 
+;; Build push arguments. A branch whose upstream is missing or still points at
+;; the branch it was created from is published to origin with --set-upstream.
+(define (git-push-args dir)
+  (let* ([head (git-head-info dir)]
+         [branch (hash-ref head 'branch)]
+         [upstream (hash-ref head 'upstream)]
+         [expected-upstream (string-append "origin/" branch)]
+         [origin? (hash-ref (git-exec dir '("remote" "get-url" "origin")) 'ok)]
+         [needs-upstream? (or (not upstream)
+                           (not (string=? upstream expected-upstream)))])
+    (if (and origin?
+         (git-has-commits? dir)
+         needs-upstream?
+         (not (string=? branch "HEAD (detached)")))
+      (list "push" "--set-upstream" "origin" branch)
+      '("push"))))
+
 ;; Push current branch
 (define (git-push! dir)
-  (let ([res (git-exec dir '("push"))])
+  (let ([res (git-exec dir (git-push-args dir))])
     (if (hash-ref res 'ok)
       (hash 'success #true 'message "Push successful" 'output (hash-ref res 'stdout))
       (hash 'success #false 'message (if (string=? (trim (hash-ref res 'stderr)) "")

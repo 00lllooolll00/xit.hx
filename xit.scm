@@ -922,11 +922,12 @@
              (string-join
                (filter (lambda (text) (not (string=? (trim text) "")))
                  (map (lambda (item)
-                       (git-diff-target *xit-dir*
-                         (hash 'type 'entry 'section 'staged
-                           'path
-                           (extract-entry-path
-                             (string-append "  " (car item) "  " (cdr item))))))
+                       (normalize-diff-text
+                         (git-diff-target *xit-dir*
+                           (hash 'type 'entry 'section 'staged
+                             'path
+                             (extract-entry-path
+                               (string-append "  " (car item) "  " (cdr item)))))))
                    staged))
                "\n"))]
          [template
@@ -1104,27 +1105,13 @@
                   (xit-error (if (string=? err "") out err))))))))
       void]))
 
-;; Build push arguments. A branch with no upstream is published to origin with
-;; `-u` so later push/pull work without extra setup.
-(define (git-push-args dir)
-  (let* ([head (git-head-info dir)]
-         [branch (hash-ref head 'branch)]
-         [upstream (hash-ref head 'upstream)]
-         [origin? (hash-ref (git-exec dir '("remote" "get-url" "origin")) 'ok)])
-    (if (and origin?
-         (git-has-commits? dir)
-         (not upstream)
-         (not (string=? branch "HEAD (detached)")))
-      (list "push" "-u" "origin" branch)
-      '("push"))))
-
 ;;@doc
 ;; Push current branch to remote without blocking Helix.
 (define (git-push)
   (unless *xit-dir*
     (set! *xit-dir* (git-repo-root (get-helix-cwd))))
   (if *xit-dir*
-    (xit-remote! "Push" "Pushing..." "Push done" (git-push-args *xit-dir*))
+    (xit-remote! "Push" "Pushing..." "Push done" (git-push-args *xit-dir*) #true)
     (xit-error "Not in a git repository")))
 
 ;;@doc
@@ -1244,7 +1231,7 @@
     ":git-push"
     "p"
     ":git-pull"
-    "b"
+    "B"
     ":git-branches"
     "r"
     ":git-refresh"
@@ -1268,8 +1255,6 @@
     ":git-branches-delete"
     "M"
     ":git-branches-merge"
-    "g"
-    ":git-branch-graph"
     "p"
     ":git-pull"
     "P"
