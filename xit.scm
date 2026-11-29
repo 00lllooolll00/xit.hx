@@ -847,13 +847,19 @@
       (xit-error "No active diff buffer")))
   void)
 
+;; Conflict diffs use a dedicated language so marker lines get their own colors.
+(define (xit-diff-language)
+  (if (and *xit-conflict-path* (pair? *xit-conflict-blocks*))
+    "xit-conflict"
+    "git-diff"))
+
 ;; Show diff text in the *git-diff* buffer, creating it on first use.
 (define (xit-show-diff! diff-text)
   (set! *xit-diff-text* diff-text)
   (when (and *xit-diff-split?* (not (diff-buffer-alive?)))
     (xit-close-split! #false))
   (if (diff-buffer-alive?)
-    (xit-replace-doc-text! *xit-diff-doc-id* diff-text "git-diff")
+    (xit-replace-doc-text! *xit-diff-doc-id* diff-text (xit-diff-language))
     (begin
       (helix.new)
       (enqueue-thread-local-callback
@@ -867,7 +873,7 @@
               XIT-DIFF-BUFFER-NAME)
             (insert_string diff-text)
             (helix.goto-line 1)
-            (xit-set-buffer-language! "git-diff" "diff"))))))
+            (xit-set-buffer-language! (xit-diff-language) "diff"))))))
   (xit-refresh-split! diff-text)
   void)
 

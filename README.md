@@ -98,8 +98,9 @@ In `*git-diff*`, each conflict uses familiar markers with real names:
 ```
 
 The `-` / `+` prefixes keep the current and incoming sides colored by Helix's
-diff grammar. The separator line is `=======`; it is indented here only to keep
-patch checks happy.
+diff grammar. The `<<<< HEAD` marker is red and the `>>>> <branch>` marker is
+green. The separator line is `=======`; it is indented here only to keep patch
+checks happy.
 
 Put the cursor between `<<<< HEAD` and `=======` and press `s` to accept the
 current branch, or between `=======` and `>>>> incoming` to accept the incoming
