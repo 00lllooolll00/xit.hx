@@ -70,9 +70,10 @@ notification.
 For selection staging, use normal Helix selection (`v`, `V`, `C-j`, multiple
 cursors) over file lines, then press `s`, `u`, or `D` to stage, unstage, or
 discard those files. To view a combined diff of a selection, use
-`:git-diff-selection`. A folded file shows `>` before its name; press `ret` or
-`tab` to unfold it into `v` and show its diff directly underneath. The `d` key
-is intentionally unbound; diffs stay accessible via commands and inline folds.
+`:git-diff-selection`. A folded file shows `>` before its name; press `tab` to
+unfold it into `v` and show its diff directly underneath. Press `ret` to open a
+conflict diff for an unmerged file. The `d` key is intentionally unbound; diffs
+stay accessible via commands and inline folds.
 
 More keys in `*git*`: `C` amend commit, `S` / `U` stage or unstage all,
 `P` / `p` push or pull. On first push, or when a branch
@@ -81,9 +82,11 @@ still points at the upstream of the branch it was created from, xit uses
 `q`, committing (or aborting), pulling and pushing reload all open Helix files
 from disk.
 
-During a merge, `*git*` shows `Merging: <branch> (N unresolved)`. Open an
-unmerged file with `ret`/`tab` or `:git-diff`. In `*git-diff*`, put the cursor on
-a `-` line and press `s` to stage ours, or on a `+` line to stage theirs.
+During a merge, `*git*` shows `Merging: <branch> (N unresolved)`. Press `tab` on
+an unmerged file to toggle its inline conflict diff; press `ret` or `:git-diff`
+to open the block resolver. Pressing `s` on an unmerged file also opens the
+resolver instead of staging raw conflict markers. In `*git-diff*`, put the
+cursor on a `-` line and press `s` to stage ours, or on a `+` line to stage theirs.
 To accept both, press `V` then `j`/`k` to select the block and press `s` (`v`
 is reserved for split view). `n`/`p` move between blocks. Press `S` to write
 and stage the resolved file.

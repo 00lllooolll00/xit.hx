@@ -1177,6 +1177,16 @@
         status)
       (string-append branch " (" status ")"))))
 
+(define (read-text-file-safe path)
+  (with-handler (lambda (_) "")
+    (call-with-input-file path
+      (lambda (port)
+        (let loop ([lines '()])
+          (let ([line (read-line port)])
+            (if (eof-object? line)
+              (string-join (reverse lines) "\n")
+              (loop (cons line lines)))))))))
+
 ;; Format the full interactive git status buffer
 (define (format-status-buffer repo-dir head-info entries recent-commits show-help? [expanded-paths '()])
   (let* ([unmerged (hash-ref entries 'unmerged)]
@@ -1195,8 +1205,18 @@
       (let ([expanded? (member path expanded-paths)])
         (emit! (string-append (if expanded? "v " "> ") status "  " path))
         (when expanded?
-          (let ([diff (git-diff-target repo-dir
-                       (hash 'type 'entry 'section section 'path path))])
+          (let ([diff
+                  (if (eq? section 'unmerged)
+                    (let* ([text (read-text-file-safe (path-join repo-dir path))]
+                           [blocks (parse-conflict-blocks text)])
+                      (if (null? blocks)
+                        (git-diff-target repo-dir
+                          (hash 'type 'entry 'section section 'path path))
+                        (format-conflict-diff path blocks
+                          (map (lambda (_) #false) blocks)
+                          0)))
+                    (git-diff-target repo-dir
+                      (hash 'type 'entry 'section section 'path path)))])
             (for-each
               (lambda (line)
                 (let ([clean (normalize-diff-line line)])
@@ -1223,7 +1243,7 @@
         (emit! "  u        Unstage file/section, or every file in selection")
         (emit! "  v/V/C-j  Select line(s), then s to stage, u to unstage, D to discard")
         (emit! "  D        Discard file/section/selection")
-        (emit! "  ret/tab  Fold/unfold file diff (or show commit diff)")
+        (emit! "  tab      Fold/unfold file diff; ret opens conflict resolver")
         (emit! "  o        Open file in editor")
         (emit! "  :git-diff Show diff buffer (all selected files when a selection is active)")
         (emit! "  M        Continue merge after conflicts are staged")
