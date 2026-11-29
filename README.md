@@ -91,13 +91,15 @@ In `*git-diff*`, each conflict uses familiar markers with real names:
 
 ```text
 <<<< HEAD
-block one current
+-block one current
   =======
-block one incoming
++block one incoming
 >>>> test/merge-conflict-incoming
 ```
 
-The separator line is `=======`; it is indented here only to keep patch checks happy.
+The `-` / `+` prefixes keep the current and incoming sides colored by Helix's
+diff grammar. The separator line is `=======`; it is indented here only to keep
+patch checks happy.
 
 Put the cursor between `<<<< HEAD` and `=======` and press `s` to accept the
 current branch, or between `=======` and `>>>> incoming` to accept the incoming
