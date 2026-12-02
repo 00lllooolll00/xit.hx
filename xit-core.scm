@@ -10,11 +10,20 @@
   git-exec
   git-repo?
   git-repo-root
+  git-superproject-root
   git-has-commits?
   parse-branch-header
   parse-porcelain-status
+  parse-submodule-status
+  parse-submodule-line
   git-head-info
   git-status-entries
+  git-submodules
+  git-submodule-paths
+  git-submodule-init!
+  git-submodule-sync!
+  git-submodule-update-args
+  git-submodule-reset!
   git-recent-commits
   format-status-buffer
   parse-line-target
@@ -251,6 +260,164 @@
       (let ([out (trim (hash-ref res 'stdout))])
         (if (string=? out "") #false out))
       #false)))
+
+;; Get the superproject working tree root if dir is inside a submodule
+(define (git-superproject-root dir)
+  (let ([res (git-exec dir '("rev-parse" "--show-superproject-working-tree"))])
+    (if (hash-ref res 'ok)
+      (let ([out (trim (hash-ref res 'stdout))])
+        (if (string=? out "") #false out))
+      #false)))
+
+;; Return #true if all characters in str are hexadecimal digits
+(define (all-hex? str)
+  (let ([len (string-length str)])
+    (and (> len 0)
+      (let loop ([i 0])
+        (cond
+          [(>= i len) #true]
+          [(hex-char? (string-ref str i)) (loop (+ i 1))]
+          [else #false])))))
+
+;; Find the last index of needle in text, or #false if not found
+(define (string-last-index-of text needle)
+  (let ([tlen (string-length text)]
+        [nlen (string-length needle)])
+    (if (or (= nlen 0) (> nlen tlen))
+      #false
+      (let loop ([i (- tlen nlen)])
+        (cond
+          [(< i 0) #false]
+          [(string=? (substring text i (+ i nlen)) needle) i]
+          [else (loop (- i 1))])))))
+
+;; Strip trailing \r if present
+(define (strip-cr line)
+  (let ([len (string-length line)])
+    (if (and (> len 0) (char=? (string-ref line (- len 1)) #\return))
+      (substring line 0 (- len 1))
+      line)))
+
+;; Parse `git submodule status` output into a list of submodule hashes
+(define (parse-submodule-status output)
+  (let loop ([lines (split-many output "\n")] [acc '()])
+    (if (null? lines)
+      (reverse acc)
+      (let ([line (strip-cr (car lines))])
+        (if (and (>= (string-length line) 43)
+              (char=? (string-ref line 41) #\space)
+              (all-hex? (substring line 1 41)))
+          (let* ([prefix (substring line 0 1)]
+                 [status (cond
+                          [(string=? prefix "-") 'uninitialized]
+                          [(string=? prefix "+") 'modified]
+                          [(string=? prefix "U") 'conflict]
+                          [else 'clean])]
+                 [full-hash (substring line 1 41)]
+                 [short-hash (substring line 1 8)]
+                 [rest (substring line 42 (string-length line))]
+                 [desc-idx (if (ends-with? rest ")")
+                            (string-last-index-of rest " (")
+                            #false)]
+                 [sub-path (if (and desc-idx (> desc-idx 0))
+                            (substring rest 0 desc-idx)
+                            rest)]
+                 [describe (if (and desc-idx (> desc-idx 0))
+                            (substring rest (+ desc-idx 2) (- (string-length rest) 1))
+                            #false)])
+            (loop (cdr lines)
+              (cons (hash 'prefix prefix
+                     'status
+                     status
+                     'hash
+                     full-hash
+                     'short-hash
+                     short-hash
+                     'path
+                     sub-path
+                     'describe
+                     describe
+                     'dirty?
+                     #false)
+                acc)))
+          (loop (cdr lines) acc))))))
+
+;; List submodules and check dirty state for initialized ones
+(define (git-submodules dir)
+  (if (not (path-exists? (path-join dir ".gitmodules")))
+    '()
+    (let ([res (git-exec dir '("submodule" "status"))])
+      (if (not (hash-ref res 'ok))
+        '()
+        (map (lambda (sub)
+               (let* ([status (hash-ref sub 'status)]
+                      [sub-path (hash-ref sub 'path)]
+                      [sub-dir (path-join dir sub-path)]
+                      [dirty? (and (not (eq? status 'uninitialized))
+                               (is-dir? sub-dir)
+                               (let ([st (git-exec sub-dir '("status" "--porcelain"))])
+                                 (and (hash-ref st 'ok)
+                                   (not (string=? (trim (hash-ref st 'stdout)) "")))))])
+                 (hash 'prefix (hash-ref sub 'prefix)
+                   'status
+                   status
+                   'hash
+                   (hash-ref sub 'hash)
+                   'short-hash
+                   (hash-ref sub 'short-hash)
+                   'path
+                   sub-path
+                   'describe
+                   (hash-ref sub 'describe)
+                   'dirty?
+                   dirty?)))
+          (parse-submodule-status (hash-ref res 'stdout)))))))
+
+;; Return only submodule relative paths for repo dir
+(define (git-submodule-paths dir)
+  (map (lambda (s) (hash-ref s 'path)) (git-submodules dir)))
+
+;; Initialize one or all submodules
+(define (git-submodule-init! dir [sub-path #false])
+  (let* ([args (if sub-path
+                (list "submodule" "init" "--" (git-pathspec sub-path))
+                '("submodule" "init"))]
+         [res (git-exec dir args)])
+    (if (hash-ref res 'ok)
+      (hash 'success #true
+        'message
+        (if sub-path
+          (string-append "Initialized submodule: " sub-path)
+          "Initialized all submodules"))
+      (hash 'success #false 'message (hash-ref res 'stderr)))))
+
+;; Sync submodule remote URLs from .gitmodules
+(define (git-submodule-sync! dir [sub-path #false])
+  (let* ([args (if sub-path
+                (list "submodule" "sync" "--" (git-pathspec sub-path))
+                '("submodule" "sync" "--recursive"))]
+         [res (git-exec dir args)])
+    (if (hash-ref res 'ok)
+      (hash 'success #true
+        'message
+        (if sub-path
+          (string-append "Synced submodule: " sub-path)
+          "Synced all submodules"))
+      (hash 'success #false 'message (hash-ref res 'stderr)))))
+
+;; Build arguments for git submodule update
+(define (git-submodule-update-args [sub-path #false] [recursive? #false])
+  (cond
+    [sub-path (list "submodule" "update" "--init" "--" (git-pathspec sub-path))]
+    [recursive? '("submodule" "update" "--init" "--recursive")]
+    [else '("submodule" "update" "--init")]))
+
+;; Force-reset a submodule back to the commit recorded in the superproject
+(define (git-submodule-reset! dir sub-path)
+  (let ([res (git-exec dir (list "submodule" "update" "--force" "--" (git-pathspec sub-path)))])
+    (if (hash-ref res 'ok)
+      (hash 'success #true 'message (string-append "Reset submodule: " sub-path))
+      (hash 'success #false 'message (hash-ref res 'stderr)))))
 
 ;; Check if the repository has at least one commit
 (define (git-has-commits? dir)
@@ -1177,8 +1344,28 @@
         status)
       (string-append branch " (" status ")"))))
 
+;; Format a single submodule line for the Submodules section
+(define (format-submodule-line sub)
+  (let ([prefix (hash-ref sub 'prefix)]
+        [status (hash-ref sub 'status)]
+        [sub-path (hash-ref sub 'path)]
+        [short-hash (hash-ref sub 'short-hash)]
+        [describe (hash-ref sub 'describe)]
+        [dirty? (hash-ref sub 'dirty?)])
+    (if (eq? status 'uninitialized)
+      (string-append "  [-] " sub-path "  (uninitialized)")
+      (string-append
+        "  ["
+        prefix
+        "] "
+        sub-path
+        "  "
+        short-hash
+        (if describe (string-append " (" describe ")") "")
+        (if dirty? " *" "")))))
+
 ;; Format the full interactive git status buffer
-(define (format-status-buffer repo-dir head-info entries recent-commits show-help? [expanded-paths '()])
+(define (format-status-buffer repo-dir head-info entries recent-commits show-help? [expanded-paths '()] [submodules '()] [parent-dir #false])
   (let* ([unmerged (hash-ref entries 'unmerged)]
          [unstaged (hash-ref entries 'unstaged)]
          [staged (hash-ref entries 'staged)]
@@ -1206,7 +1393,9 @@
 
     ;; Header
     (emit! (string-append "Head:    " (head-display head-info)))
-    (emit! (string-append "Repo:    " repo-dir))
+    (emit! (if parent-dir
+             (string-append "Repo:    " repo-dir "  (parent: " parent-dir ")")
+             (string-append "Repo:    " repo-dir)))
     (when (git-merge-in-progress? repo-dir)
       (emit! (string-append "Merging: "
               (or (git-merge-branch-name repo-dir) "unknown")
@@ -1220,11 +1409,14 @@
       (begin
         (emit! "Help (press '?' to hide):")
         (emit! "  s        Stage file/section, or every file in selection")
-        (emit! "  u        Unstage file/section, or every file in selection")
+        (emit! "  u        Unstage file/section, or update submodule(s)")
         (emit! "  v/V/C-j  Select line(s), then s to stage, u to unstage, D to discard")
-        (emit! "  D        Discard file/section/selection")
-        (emit! "  ret/tab  Fold/unfold file diff (or show commit diff)")
-        (emit! "  o        Open file in editor")
+        (emit! "  D        Discard file/section/selection (or reset submodule)")
+        (emit! "  ret/tab  Fold/unfold file diff (or enter submodule)")
+        (emit! "  o        Open file in editor (or enter submodule)")
+        (emit! "  -/BS     Return to parent repository")
+        (emit! "  i        Initialize submodule(s)")
+        (emit! "  Y        Sync submodule URLs from .gitmodules")
         (emit! "  :git-diff Show diff buffer (all selected files when a selection is active)")
         (emit! "  O        Resolve conflict using OURS version")
         (emit! "  T        Resolve conflict using THEIRS version")
@@ -1243,7 +1435,7 @@
         (emit! "  q        Close git buffer")
         (emit! ""))
       (begin
-        (emit! "Keys:    [s] stage  [u] unstage  [D] discard  [B] branches  [ret] fold diff  [?] help")
+        (emit! "Keys:    [s] stage  [u] unstage/sub-up  [D] discard  [B] branches  [-] parent  [?] help")
         (emit! "")))
 
     ;; Unmerged (Conflicts)
@@ -1281,6 +1473,14 @@
     ;; If working tree clean
     (when (and (null? unmerged) (null? unstaged) (null? staged) (null? untracked))
       (emit! "Working tree clean. Nothing to commit.")
+      (emit! ""))
+
+    ;; Submodules
+    (when (not (null? submodules))
+      (emit! (string-append "Submodules (" (number->string (length submodules)) ")"))
+      (for-each
+        (lambda (sub) (emit! (format-submodule-line sub)))
+        submodules)
       (emit! ""))
 
     ;; Full commit graph
@@ -1389,6 +1589,54 @@
       ""
       (substring line start (string-length line)))))
 
+;; Check if suffix starts with a 7-40 char hex hash followed by end or " (<describe>)"
+(define (valid-submodule-hash-suffix? suf)
+  (let* ([clean (if (ends-with? suf " *")
+                  (substring suf 0 (- (string-length suf) 2))
+                  suf)]
+         [desc-idx (if (ends-with? clean ")")
+                     (string-last-index-of clean " (")
+                     #false)]
+         [hash-part (if (and desc-idx (> desc-idx 0))
+                      (substring clean 0 desc-idx)
+                      clean)]
+         [hlen (string-length hash-part)])
+    (and (>= hlen 7) (<= hlen 40) (all-hex? hash-part))))
+
+;; Parse a rendered submodule line like "  [+] libs/sub  abcdef1 (v1.0) *"
+(define (parse-submodule-line line)
+  (if (and (>= (string-length line) 7)
+        (starts-with? line "  [")
+        (string=? (substring line 4 6) "] "))
+    (let* ([prefix (substring line 3 4)]
+           [status (cond
+                    [(string=? prefix "-") 'uninitialized]
+                    [(string=? prefix "+") 'modified]
+                    [(string=? prefix "U") 'conflict]
+                    [(string=? prefix " ") 'clean]
+                    [else #false])]
+           [body (substring line 6 (string-length line))])
+      (if (not status)
+        #false
+        (if (ends-with? body "  (uninitialized)")
+          (let ([sub-path (substring body 0 (- (string-length body) 17))])
+            (if (> (string-length sub-path) 0)
+              (hash 'prefix prefix 'status status 'path sub-path)
+              #false))
+          (let ([blen (string-length body)])
+            (let loop ([i (- blen 9)])
+              (cond
+                [(<= i 0) #false]
+                [(and (string=? (substring body i (+ i 2)) "  ")
+                    (valid-submodule-hash-suffix? (substring body (+ i 2) blen)))
+                  (hash 'prefix prefix
+                    'status
+                    status
+                    'path
+                    (substring body 0 i))]
+                [else (loop (- i 1))]))))))
+    #false))
+
 ;; Parse line target from buffer lines and 0-indexed line number
 (define (parse-line-target lines line-n)
   (if (or (< line-n 0) (>= line-n (length lines)))
@@ -1417,9 +1665,30 @@
           (hash 'type 'section-header 'section 'staged)]
         [(starts-with? line "Untracked (")
           (hash 'type 'section-header 'section 'untracked)]
+        [(starts-with? line "Submodules (")
+          (hash 'type 'section-header 'section 'submodules)]
         [(or (starts-with? line "Recent Commits (")
             (starts-with? line "Commit Graph ("))
           (hash 'type 'section-header 'section 'recent-commits)]
+        [(parse-submodule-line line)
+          (let ([sub (parse-submodule-line line)])
+            (let loop ([idx (- line-n 1)])
+              (if (< idx 0)
+                (hash 'type 'none)
+                (let ([prev-line (list-ref lines idx)])
+                  (cond
+                    [(starts-with? prev-line "Submodules (")
+                      (hash 'type 'submodule
+                        'section
+                        'submodules
+                        'prefix
+                        (hash-ref sub 'prefix)
+                        'status
+                        (hash-ref sub 'status)
+                        'path
+                        (hash-ref sub 'path))]
+                    [(starts-with? prev-line "  [") (loop (- idx 1))]
+                    [else (hash 'type 'none)])))))]
         [(or (starts-with? line "> ") (starts-with? line "v "))
           (let loop ([idx (- line-n 1)])
             (if (< idx 0)
@@ -1619,15 +1888,22 @@
 (define (git-discard-target! dir target)
   (let ([t (hash-ref target 'type)])
     (cond
+      [(eq? t 'submodule)
+        (git-submodule-reset! dir (hash-ref target 'path))]
       [(eq? t 'entry)
         (let ([sec (hash-ref target 'section)]
               [path (hash-ref target 'path)])
           (cond
             [(eq? sec 'unstaged)
-              (let ([res (git-exec dir (list "restore" "--" (git-pathspec path)))])
-                (if (hash-ref res 'ok)
-                  (hash 'success #true 'message (string-append "Discarded changes in: " path))
-                  (hash 'success #false 'message (hash-ref res 'stderr))))]
+              (if (member path (git-submodule-paths dir))
+                (let ([res (git-exec dir (list "submodule" "update" "--" (git-pathspec path)))])
+                  (if (hash-ref res 'ok)
+                    (hash 'success #true 'message (string-append "Reset submodule: " path))
+                    (hash 'success #false 'message (hash-ref res 'stderr))))
+                (let ([res (git-exec dir (list "restore" "--" (git-pathspec path)))])
+                  (if (hash-ref res 'ok)
+                    (hash 'success #true 'message (string-append "Discarded changes in: " path))
+                    (hash 'success #false 'message (hash-ref res 'stderr)))))]
             [(eq? sec 'untracked)
               (let ([res (git-exec dir (list "clean" "-f" "-d" "--" (git-pathspec path)))])
                 (if (hash-ref res 'ok)
@@ -1793,6 +2069,7 @@
           [(starts-with? line "Unstaged (") (set! cur-sec 'unstaged)]
           [(starts-with? line "Untracked (") (set! cur-sec 'untracked)]
           [(starts-with? line "Unmerged (") (set! cur-sec 'unmerged)]
+          [(starts-with? line "Submodules (") (set! cur-sec 'submodules)]
           [(or (starts-with? line "Recent Commits (")
               (starts-with? line "Commit Graph ("))
             (set! cur-sec 'recent-commits)]
