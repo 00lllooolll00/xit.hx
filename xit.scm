@@ -61,6 +61,11 @@
   git-graph-refresh
   git-graph-close
   git-save
+  git-parent
+  git-submodule-enter
+  git-submodule-init
+  git-submodule-update
+  git-submodule-sync
   xit-info
   xit-error
   XIT-BUFFER-NAME
@@ -125,6 +130,21 @@
 (define *xit-auto-refresh-hook-registered?* #false)
 (define *xit-remote-busy?* #false)
 (define *xit-expanded-paths* '())
+(define *xit-parent-stack* '())
+(define *xit-submodules* '())
+
+(define (xit-current-parent-dir)
+  (cond
+    [(pair? *xit-parent-stack*) (car *xit-parent-stack*)]
+    [*xit-dir* (git-superproject-root *xit-dir*)]
+    [else #false]))
+
+(define (xit-submodule-path? path)
+  (let loop ([items *xit-submodules*])
+    (cond
+      [(null? items) #false]
+      [(string=? (hash-ref (car items) 'path) path) #true]
+      [else (loop (cdr items))])))
 (define *xit-diff-text* "")
 (define *xit-diff-new-doc-id* #false)
 (define *xit-diff-split?* #false)
@@ -230,9 +250,14 @@
     (let* ([head-info (git-head-info *xit-dir*)]
            [entries (git-status-entries *xit-dir*)]
            [commits (git-recent-commits *xit-dir*)]
+           [submodules (git-submodules *xit-dir*)]
+           [parent-dir (xit-current-parent-dir)]
+           [_ (set! *xit-submodules* submodules)]
            [text-buf (format-status-buffer *xit-dir* head-info entries commits
                       *xit-show-help*
-                      *xit-expanded-paths*)]
+                      *xit-expanded-paths*
+                      submodules
+                      parent-dir)]
            [lines (split-many text-buf "\n")]
            [cur-line (or target-line (get-current-line-number))]
            [safe-line (max 0 (min cur-line (- (length lines) 1)))])
@@ -322,6 +347,8 @@
       (xit-error (string-append "Not a git repository: " canonical))
       (begin
         (set! *xit-dir* repo-root)
+        (set! *xit-parent-stack* '())
+        (set! *xit-expanded-paths* '())
         (if (git-buffer-alive?)
           (begin
             (editor-switch-action! *xit-doc-id* (Action/Replace))
@@ -348,6 +375,8 @@
       (xit-error (string-append "Not a git repository: " canonical))
       (begin
         (set! *xit-dir* repo-root)
+        (set! *xit-parent-stack* '())
+        (set! *xit-expanded-paths* '())
         (if (branch-buffer-alive?)
           (begin
             (xit-focus-doc! *xit-branch-doc-id*)
@@ -373,6 +402,8 @@
       (xit-error (string-append "Not a git repository: " canonical))
       (begin
         (set! *xit-dir* repo-root)
+        (set! *xit-parent-stack* '())
+        (set! *xit-expanded-paths* '())
         (if (graph-buffer-alive?)
           (begin
             (xit-focus-doc! *xit-graph-doc-id*)
@@ -490,6 +521,10 @@
         [(string=? subcmd "unstage") (git-unstage)]
         [(string=? subcmd "stage-selection") (git-stage-selection)]
         [(string=? subcmd "unstage-selection") (git-unstage-selection)]
+        [(string=? subcmd "parent") (git-parent)]
+        [(string=? subcmd "submodule-init") (git-submodule-init)]
+        [(string=? subcmd "submodule-update") (git-submodule-update)]
+        [(string=? subcmd "submodule-sync") (git-submodule-sync)]
         [else
           (unless *xit-dir*
             (set! *xit-dir* (git-repo-root (get-helix-cwd))))
@@ -558,12 +593,17 @@
   (when (git-buffer-alive?)
     (if (> (length (current-selection-line-numbers)) 1)
       (git-unstage-selection)
-      (let ([res (git-unstage-target! *xit-dir* (current-buffer-target))])
-        (if (hash-ref res 'success)
-          (begin
-            (xit-info (hash-ref res 'message))
-            (refresh-git-buffer!))
-          (xit-error (hash-ref res 'message)))))))
+      (let ([target (current-buffer-target)])
+        (if (or (eq? (hash-ref target 'type) 'submodule)
+              (and (eq? (hash-ref target 'type) 'section-header)
+                (eq? (hash-ref target 'section) 'submodules)))
+          (git-submodule-update)
+          (let ([res (git-unstage-target! *xit-dir* target)])
+            (if (hash-ref res 'success)
+              (begin
+                (xit-info (hash-ref res 'message))
+                (refresh-git-buffer!))
+              (xit-error (hash-ref res 'message)))))))))
 
 ;;@doc
 ;; Toggle staging for file or section under cursor
@@ -622,11 +662,18 @@
            [entries (filter (lambda (target)
                              (eq? (hash-ref target 'type) 'entry))
                      targets)]
+           [single-target (if (pair? targets) (car targets) (hash 'type 'none))]
+           [single-sub? (and (not multi?)
+                          (eq? (hash-ref single-target 'type) 'submodule))]
            [label (cond
                    [multi?
                      (string-append "Discard "
                        (number->string (length entries))
                        " selected file(s)? type y to confirm: ")]
+                   [single-sub?
+                     (string-append "Reset submodule "
+                       (hash-ref single-target 'path)
+                       " to recorded commit? type y to confirm: ")]
                    [(pair? entries)
                      (string-append "Discard " (hash-ref (car entries) 'path)
                        "? type y to confirm: ")]
@@ -698,13 +745,137 @@
         (xit-error "Cursor is not on an unmerged conflicted file")))))
 
 ;;@doc
-;; Open file under cursor in Helix (or resolve conflict markers manually)
+;; Enter a submodule in the git status buffer (lazygit-style)
+(define (git-submodule-enter [explicit-path #false])
+  (unless (or explicit-path (git-buffer-alive?))
+    (xit-error "No active git buffer"))
+  (when (or explicit-path (git-buffer-alive?))
+    (let* ([target (if explicit-path
+                     (hash 'type 'submodule 'status 'clean 'path explicit-path)
+                     (current-buffer-target))]
+           [t (hash-ref target 'type)]
+           [sub-path (cond
+                       [explicit-path explicit-path]
+                       [(eq? t 'submodule) (hash-ref target 'path)]
+                       [(and (eq? t 'entry)
+                          (xit-submodule-path? (hash-ref target 'path)))
+                         (hash-ref target 'path)]
+                       [else #false])])
+      (if (not sub-path)
+        (xit-error "Cursor is not on a submodule")
+        (let* ([sub-dir (path-join *xit-dir* sub-path)]
+               [canonical-sub (with-handler (lambda (_) sub-dir) (canonicalize-path sub-dir))])
+          (if (or (eq? (hash-ref target 'status) 'uninitialized)
+                (not (is-dir? canonical-sub))
+                (not (git-repo? canonical-sub)))
+            (xit-info (string-append "Submodule not initialized: "
+                        sub-path
+                        " (press u to init & update)"))
+            (begin
+              (set! *xit-parent-stack* (cons *xit-dir* *xit-parent-stack*))
+              (set! *xit-expanded-paths* '())
+              (set! *xit-dir* canonical-sub)
+              (refresh-git-buffer! 4)
+              (when (or (branch-buffer-alive?) (graph-buffer-alive?))
+                (xit-refresh-open-buffers!))
+              (xit-info (string-append "Entered submodule: " sub-path))))))))
+  void)
+
+;;@doc
+;; Return from a submodule back to its parent repository
+(define (git-parent)
+  (unless (git-buffer-alive?)
+    (xit-error "No active git buffer"))
+  (when (and (git-buffer-alive?) *xit-dir*)
+    (let ([parent-dir (cond
+                        [(pair? *xit-parent-stack*)
+                          (let ([top (car *xit-parent-stack*)])
+                            (set! *xit-parent-stack* (cdr *xit-parent-stack*))
+                            top)]
+                        [else (git-superproject-root *xit-dir*)])])
+      (if (not parent-dir)
+        (xit-info "Already at top-level repository")
+        (let ([canonical-parent (with-handler (lambda (_) parent-dir)
+                                  (canonicalize-path parent-dir))])
+          (set! *xit-expanded-paths* '())
+          (set! *xit-dir* canonical-parent)
+          (refresh-git-buffer! 4)
+          (when (or (branch-buffer-alive?) (graph-buffer-alive?))
+            (xit-refresh-open-buffers!))
+          (xit-info (string-append "Returned to parent repo: " canonical-parent))))))
+  void)
+
+;;@doc
+;; Initialize submodule under cursor, or all submodules
+(define (git-submodule-init)
+  (unless (git-buffer-alive?)
+    (xit-error "No active git buffer"))
+  (when (and (git-buffer-alive?) *xit-dir*)
+    (let* ([target (current-buffer-target)]
+           [sub-path (if (eq? (hash-ref target 'type) 'submodule)
+                       (hash-ref target 'path)
+                       #false)]
+           [res (git-submodule-init! *xit-dir* sub-path)])
+      (if (hash-ref res 'success)
+        (begin
+          (xit-info (hash-ref res 'message))
+          (refresh-git-buffer!))
+        (xit-error (hash-ref res 'message)))))
+  void)
+
+;;@doc
+;; Update and initialize submodule under cursor, or all submodules recursively
+(define (git-submodule-update)
+  (unless (git-buffer-alive?)
+    (xit-error "No active git buffer"))
+  (when (and (git-buffer-alive?) *xit-dir*)
+    (let* ([target (current-buffer-target)]
+           [sub-path (if (eq? (hash-ref target 'type) 'submodule)
+                       (hash-ref target 'path)
+                       #false)]
+           [args (if sub-path
+                   (git-submodule-update-args sub-path #false)
+                   (git-submodule-update-args #false #true))]
+           [start-msg (if sub-path
+                        (string-append "Updating submodule " sub-path "...")
+                        "Updating submodules recursively...")]
+           [done-msg (if sub-path
+                       (string-append "Updated submodule: " sub-path)
+                       "Submodules updated")])
+      (xit-remote! "Submodule update" start-msg done-msg args #true)))
+  void)
+
+;;@doc
+;; Sync submodule URLs from .gitmodules
+(define (git-submodule-sync)
+  (unless (git-buffer-alive?)
+    (xit-error "No active git buffer"))
+  (when (and (git-buffer-alive?) *xit-dir*)
+    (let* ([target (current-buffer-target)]
+           [sub-path (if (eq? (hash-ref target 'type) 'submodule)
+                       (hash-ref target 'path)
+                       #false)]
+           [res (git-submodule-sync! *xit-dir* sub-path)])
+      (if (hash-ref res 'success)
+        (begin
+          (xit-info (hash-ref res 'message))
+          (refresh-git-buffer!))
+        (xit-error (hash-ref res 'message)))))
+  void)
+
+;;@doc
+;; Open file under cursor in Helix (or enter submodule)
 (define (git-open)
   (unless (git-buffer-alive?)
     (xit-error "No active git buffer"))
   (when (git-buffer-alive?)
     (let ([target (current-buffer-target)])
       (cond
+        [(eq? (hash-ref target 'type) 'submodule)
+          (git-submodule-enter (hash-ref target 'path))]
+        [(and (eq? (hash-ref target 'type) 'entry)
+            (xit-submodule-path? (hash-ref target 'path)))
+          (git-submodule-enter (hash-ref target 'path))]
         [(eq? (hash-ref target 'type) 'entry)
           (helix.open (path-join *xit-dir* (hash-ref target 'path)))]
         [(eq? (hash-ref target 'type) 'commit)
@@ -713,7 +884,7 @@
           (xit-info "No file under cursor to open")]))))
 
 ;;@doc
-;; Toggle the inline diff under the file under cursor (fold/unfold)
+;; Toggle the inline diff under the file under cursor (or enter submodule)
 (define (git-fold-toggle)
   (unless (git-buffer-alive?)
     (xit-error "No active git buffer"))
@@ -722,6 +893,8 @@
            [line (get-current-line-number)]
            [type (hash-ref target 'type)])
       (cond
+        [(eq? type 'submodule)
+          (git-submodule-enter (hash-ref target 'path))]
         [(and (eq? type 'entry)
             (eq? (hash-ref target 'section) 'unmerged))
           (git-conflict-open! (hash-ref target 'path))]
@@ -1542,6 +1715,14 @@
     ":git-pull"
     "B"
     ":git-branches"
+    "-"
+    ":git-parent"
+    "backspace"
+    ":git-parent"
+    "i"
+    ":git-submodule-init"
+    "Y"
+    ":git-submodule-sync"
     "r"
     ":git-refresh"
     "q"
